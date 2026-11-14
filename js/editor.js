@@ -41,7 +41,9 @@
       const sel = window.getSelection();
       if (sel && sel.rangeCount > 0) {
         const range = sel.getRangeAt(0);
-        if (editor && (editor.contains(range.commonAncestorContainer) || editor === range.commonAncestorContainer)) {
+        const docxWs = document.getElementById('workspace');
+        if ((editor && (editor.contains(range.commonAncestorContainer) || editor === range.commonAncestorContainer)) ||
+            (docxWs && docxWs.contains(range.commonAncestorContainer))) {
           savedSelection = range.cloneRange();
           return savedSelection;
         }
@@ -51,13 +53,15 @@
   }
 
   function restoreSelection() {
-    if (!editor) return false;
+    const docxWs = document.getElementById('workspace');
+    if (!editor && !docxWs) return false;
     const sel = window.getSelection();
     if (!sel) return false;
 
     if (savedSelection) {
       try {
-        if (editor.contains(savedSelection.commonAncestorContainer) || editor === savedSelection.commonAncestorContainer) {
+        if ((editor && (editor.contains(savedSelection.commonAncestorContainer) || editor === savedSelection.commonAncestorContainer)) ||
+            (docxWs && docxWs.contains(savedSelection.commonAncestorContainer))) {
           sel.removeAllRanges();
           sel.addRange(savedSelection);
           return true;
@@ -71,6 +75,10 @@
 
   // Force Caret and Status Bar to Line 1, Column 1 on Document Creation (Issue 3)
   function setCursorToStart() {
+    if (document.body.classList.contains('docx-mode') && window.DocxEditor) {
+      window.DocxEditor.focus();
+      return;
+    }
     if (!editor) return;
     try {
       savedSelection = null;
@@ -93,6 +101,11 @@
   }
 
   function focusEditor(force = false) {
+    if (document.body.classList.contains('docx-mode') && window.DocxEditor) {
+      window.DocxEditor.focus();
+      restoreSelection();
+      return;
+    }
     if (editor) {
       if (isMobileView() && !force) {
         return;
@@ -144,6 +157,46 @@
 
   // Safe Insertion at Caret Position (Guaranteed safe execution across browsers)
   function insertNodeAtCursor(node) {
+    if (document.body.classList.contains('docx-mode') && window.DocxEditor) {
+      const activeFlow = window.DocxEditor.getActiveFlow();
+      if (activeFlow) {
+        restoreSelection();
+        const sel = window.getSelection();
+        let range;
+        if (sel && sel.rangeCount > 0) {
+          range = sel.getRangeAt(0);
+          const docxWs = document.getElementById('workspace');
+          if (docxWs && !docxWs.contains(range.commonAncestorContainer)) {
+            range = null;
+          }
+        }
+        if (!range) {
+          range = document.createRange();
+          range.selectNodeContents(activeFlow);
+          range.collapse(false);
+          if (sel) {
+            sel.removeAllRanges();
+            sel.addRange(range);
+          }
+        }
+        range.deleteContents();
+        range.insertNode(node);
+        try {
+          range = document.createRange();
+          range.setStartAfter(node);
+          range.setEndAfter(node);
+          if (sel) {
+            sel.removeAllRanges();
+            sel.addRange(range);
+          }
+          savedSelection = range.cloneRange();
+        } catch (_) {}
+        window.DocxEditor.schedulePaginate();
+        notifyChange();
+        return;
+      }
+    }
+
     if (!editor) return;
     if (!isMobileView()) {
       editor.focus();
@@ -785,10 +838,20 @@
   // Command Execution
   function execCmd(cmd, value = null) {
     if (cmd === 'undo') {
+      if (document.body.classList.contains('docx-mode') && window.DocxEditor) {
+        window.DocxEditor.doUndo();
+        updateToolbarState();
+        return true;
+      }
       undo();
       updateToolbarState();
       return true;
     } else if (cmd === 'redo') {
+      if (document.body.classList.contains('docx-mode') && window.DocxEditor) {
+        window.DocxEditor.doRedo();
+        updateToolbarState();
+        return true;
+      }
       redo();
       updateToolbarState();
       return true;
@@ -990,6 +1053,9 @@
     updateToolbarState();
     notifyChange();
     saveSnapshot();
+    if (document.body.classList.contains('docx-mode') && window.DocxEditor) {
+      window.DocxEditor.schedulePaginate();
+    }
 
     const cmdNames = {
       bold: 'Bold',
@@ -1108,7 +1174,8 @@
     // Font Family sync (Accurately detect font family from clicked paragraph or DOM node)
     try {
       const sel = window.getSelection();
-      if (sel && sel.rangeCount && editor.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+      const docxWs = document.getElementById('workspace');
+      if (sel && sel.rangeCount && ((editor && editor.contains(sel.getRangeAt(0).commonAncestorContainer)) || (docxWs && docxWs.contains(sel.getRangeAt(0).commonAncestorContainer)))) {
         let node = sel.getRangeAt(0).startContainer;
         if (node.nodeType === Node.TEXT_NODE) node = node.parentElement;
         if (node) {
@@ -1154,6 +1221,9 @@
 
   // Word and Character Counts (Accurate 0 chars when blank, strip phantom trailing newlines)
   function updateCounts() {
+    if (document.body.classList.contains('docx-mode')) {
+      return;
+    }
     if (!editor) return;
     let rawText = editor.innerText || '';
     rawText = rawText.replace(/\r/g, '');
@@ -1177,6 +1247,14 @@
   function updateCursorPos() {
     const lineCountEl = $('#lineCount');
     if (!lineCountEl) return;
+
+    if (document.body.classList.contains('docx-mode')) {
+      const caretEl = document.getElementById('caretInfo');
+      if (caretEl && caretEl.textContent) {
+        lineCountEl.textContent = caretEl.textContent.replace('Line', 'Ln');
+      }
+      return;
+    }
 
     if (window.DocFlow.currentMode === 'view') {
       // In PDF viewer mode, show page indicator in status bar

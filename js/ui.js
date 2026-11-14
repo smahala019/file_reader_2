@@ -310,6 +310,17 @@
     saveCurrent() {
       const t = this.get(this.activeId);
       if (t && t.type === 'edit' && window.DocFlow && window.DocFlow.currentMode === 'edit') {
+        const isDocx = t.name && (t.name.toLowerCase().endsWith('.docx') || t.name.toLowerCase().endsWith('.doc')) || t.fileType === 'DOCX' || t.fileType === 'Word';
+        if (isDocx && window.DocxEditor && window.DocxEditor.isActive()) {
+          t.content = window.DocxEditor.getContentHtml();
+          t.docxSettings = window.DocxEditor.getDocxSettings();
+          t.modified = window.DocFlow.isModified || false;
+          const ws = document.getElementById('workspace');
+          if (ws) t.scroll = ws.scrollTop;
+          const editor = $('#editor');
+          if (editor) editor.innerHTML = t.content;
+          return;
+        }
         const editor = $('#editor');
         const editorWrap = $('#editorWrap');
         if (editor) {
@@ -348,6 +359,42 @@
         if (editor) editor.innerHTML = tab.content;
         if (editorWrap) editorWrap.scrollTop = tab.scroll || 0;
         window.DocFlow?.Editor?.resetHistoryForTab?.(tab.content);
+
+        // DOCX Multi-Page Editor Mode (integrated from wordpage.html exclusively for .docx/.doc)
+        const isDocxDoc = (tab.name && (tab.name.toLowerCase().endsWith('.docx') || tab.name.toLowerCase().endsWith('.doc'))) ||
+          tab.fileType === 'DOCX' || tab.fileType === 'Word';
+        const docxWs = document.getElementById('workspace');
+        const pageIndWrap = document.getElementById('docxPageIndicatorWrap');
+        const hfBtnsWrap = document.getElementById('docxHfButtonsWrap');
+
+        if (isDocxDoc) {
+          document.body.classList.add('docx-mode');
+          if (docxWs) {
+            docxWs.classList.add('visible');
+            docxWs.style.display = 'block';
+          }
+          if (editorWrap) editorWrap.style.display = 'none';
+          if (pageIndWrap) pageIndWrap.style.display = 'inline-flex';
+          if (hfBtnsWrap) hfBtnsWrap.style.display = 'inline-flex';
+          const wcItem = $('#wordCountItem');
+          if (wcItem) wcItem.style.display = 'inline-flex';
+          const lnWrap = $('#lineInfoWrap');
+          if (lnWrap) lnWrap.style.display = 'inline-flex';
+
+          if (window.DocxEditor) {
+            window.DocxEditor.loadDocument(tab.content, tab.docxSettings);
+            if (tab.scroll && docxWs) docxWs.scrollTop = tab.scroll;
+          }
+        } else {
+          document.body.classList.remove('docx-mode');
+          if (docxWs) {
+            docxWs.classList.remove('visible');
+            docxWs.style.display = 'none';
+          }
+          if (editorWrap) editorWrap.style.display = '';
+          if (pageIndWrap) pageIndWrap.style.display = 'none';
+          if (hfBtnsWrap) hfBtnsWrap.style.display = 'none';
+        }
 
         // Auto-adjust editor canvas for Excel / CSV mode (Bug 6)
         const isExcelOrCsv = (tab.name && (tab.name.endsWith('.xlsx') || tab.name.endsWith('.xls') || tab.name.endsWith('.csv'))) ||
@@ -462,6 +509,17 @@
           }
         }
       } else if (tab.type === 'pdf') {
+        document.body.classList.remove('docx-mode');
+        const docxWs = document.getElementById('workspace');
+        if (docxWs) {
+          docxWs.classList.remove('visible');
+          docxWs.style.display = 'none';
+        }
+        const pageIndWrap = document.getElementById('docxPageIndicatorWrap');
+        if (pageIndWrap) pageIndWrap.style.display = 'none';
+        const hfBtnsWrap = document.getElementById('docxHfButtonsWrap');
+        if (hfBtnsWrap) hfBtnsWrap.style.display = 'none';
+
         const domInspectorModal = $('#htmlDomInspectorModal');
         if (domInspectorModal && domInspectorModal.classList.contains('show')) {
           closeModal('#htmlDomInspectorModal');
@@ -574,12 +632,24 @@
 
       if (this.list.length === 0) {
         this.activeId = null;
-        document.body.classList.remove('slide-deck-mode');
+        document.body.classList.remove('slide-deck-mode', 'docx-mode');
         const sb = $('#pptxSlideSidebar');
         if (sb) sb.style.display = 'none';
+        const docxWs = document.getElementById('workspace');
+        if (docxWs) {
+          docxWs.classList.remove('visible');
+          docxWs.style.display = 'none';
+        }
+        const pageIndWrap = document.getElementById('docxPageIndicatorWrap');
+        if (pageIndWrap) pageIndWrap.style.display = 'none';
+        const hfBtnsWrap = document.getElementById('docxHfButtonsWrap');
+        if (hfBtnsWrap) hfBtnsWrap.style.display = 'none';
         const edWrap = document.getElementById('editorWrap');
+        if (edWrap) {
+          edWrap.classList.remove('is-excel-mode');
+          edWrap.style.display = '';
+        }
         const ed = document.getElementById('editor');
-        if (edWrap) edWrap.classList.remove('is-excel-mode');
         if (ed) {
           ed.classList.remove('excel-view-mode', 'is-pptx-deck');
           ed.innerHTML = '';
@@ -619,12 +689,24 @@
       });
       this.list = [];
       this.activeId = null;
-      document.body.classList.remove('slide-deck-mode');
+      document.body.classList.remove('slide-deck-mode', 'docx-mode');
       const sb = $('#pptxSlideSidebar');
       if (sb) sb.style.display = 'none';
+      const docxWs = document.getElementById('workspace');
+      if (docxWs) {
+        docxWs.classList.remove('visible');
+        docxWs.style.display = 'none';
+      }
+      const pageIndWrap = document.getElementById('docxPageIndicatorWrap');
+      if (pageIndWrap) pageIndWrap.style.display = 'none';
+      const hfBtnsWrap = document.getElementById('docxHfButtonsWrap');
+      if (hfBtnsWrap) hfBtnsWrap.style.display = 'none';
       const edWrap = document.getElementById('editorWrap');
+      if (edWrap) {
+        edWrap.classList.remove('is-excel-mode');
+        edWrap.style.display = '';
+      }
       const ed = document.getElementById('editor');
-      if (edWrap) edWrap.classList.remove('is-excel-mode');
       if (ed) {
         ed.classList.remove('excel-view-mode', 'is-pptx-deck');
         ed.innerHTML = '';

@@ -1202,11 +1202,23 @@
 
     if (mode === 'empty') {
       $('#tabBar')?.classList.remove('visible');
-      document.body.classList.remove('slide-deck-mode');
+      document.body.classList.remove('slide-deck-mode', 'docx-mode');
       const pptSidebar = $('#pptxSlideSidebar');
       if (pptSidebar) pptSidebar.style.display = 'none';
 
+      const docxWs = document.getElementById('workspace');
+      if (docxWs) {
+        docxWs.classList.remove('visible');
+        docxWs.style.display = 'none';
+      }
+      const pageIndWrap = document.getElementById('docxPageIndicatorWrap');
+      if (pageIndWrap) pageIndWrap.style.display = 'none';
+      const hfBtnsWrap = document.getElementById('docxHfButtonsWrap');
+      if (hfBtnsWrap) hfBtnsWrap.style.display = 'none';
+
       $('#editorWrap')?.classList.remove('is-excel-mode');
+      const edWrap = document.getElementById('editorWrap');
+      if (edWrap) edWrap.style.display = '';
       const ed = $('#editor');
       if (ed) {
         ed.classList.remove('excel-view-mode', 'is-pptx-deck');
@@ -8015,6 +8027,37 @@
     }, true);
 
     function applyHeaderFooterAction() {
+      if (document.body.classList.contains('docx-mode') && window.DocxEditor) {
+        const wantHeader = $('#hfEnableHeaderCheck')?.checked;
+        const wantFooter = $('#hfEnableFooterCheck')?.checked;
+        const headerText = ($('#hfHeaderText')?.value || '').trim();
+        const footerText = ($('#hfFooterText')?.value || '').trim();
+
+        if (wantHeader) {
+          window.DocxEditor.setHeader(true);
+          const hSource = document.querySelector('.docx-workspace .page-header .hf-area');
+          if (hSource && headerText) {
+            hSource.innerHTML = headerText;
+            hSource.classList.remove('empty-hf');
+          }
+        } else {
+          window.DocxEditor.setHeader(false);
+        }
+        if (wantFooter) {
+          window.DocxEditor.setFooter(true);
+          const fSource = document.querySelector('.docx-workspace .page-footer .hf-area');
+          if (fSource && footerText) {
+            fSource.innerHTML = footerText;
+            fSource.classList.remove('empty-hf');
+          }
+        } else {
+          window.DocxEditor.setFooter(false);
+        }
+        window.DocFlow.UI?.closeModal?.('#headerFooterModal');
+        showToast('Header & Footer applied', 'success');
+        return;
+      }
+
       const editor = $('#editor');
       if (!editor) return;
       const wantHeader = $('#hfEnableHeaderCheck')?.checked;

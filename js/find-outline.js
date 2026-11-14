@@ -108,9 +108,18 @@
     });
   }
 
+  function getTargetRoot() {
+    if (document.body.classList.contains('docx-mode')) {
+      const docxWs = document.getElementById('workspace');
+      if (docxWs) return docxWs;
+    }
+    return editor;
+  }
+
   function clearFindHighlights() {
-    if (!editor) return;
-    const spans = editor.querySelectorAll('span[data-df-find]');
+    const targetRoot = getTargetRoot();
+    if (!targetRoot) return;
+    const spans = targetRoot.querySelectorAll('span[data-df-find]');
     spans.forEach(s => {
       const parent = s.parentNode;
       if (parent) {
@@ -123,8 +132,9 @@
   }
 
   function getCleanHtml() {
-    if (!editor) return '';
-    const clone = editor.cloneNode(true);
+    const targetRoot = getTargetRoot();
+    if (!targetRoot) return '';
+    const clone = targetRoot.cloneNode(true);
     clone.querySelectorAll('span[data-df-find]').forEach(s => {
       const parent = s.parentNode;
       if (parent) {
@@ -247,7 +257,8 @@
       return;
     }
 
-    if (!editor) return;
+    const targetRoot = getTargetRoot();
+    if (!targetRoot) return;
 
     // Collect all text nodes, strictly excluding any watermark nodes (Issue 5)
     const filter = {
@@ -257,7 +268,7 @@
         return NodeFilter.FILTER_ACCEPT;
       }
     };
-    const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT, filter, false);
+    const walker = document.createTreeWalker(targetRoot, NodeFilter.SHOW_TEXT, filter, false);
     const textNodes = [];
     while (walker.nextNode()) {
       textNodes.push(walker.currentNode);
@@ -531,9 +542,10 @@
   }
 
   function updateOutline() {
-    if (window.DocFlow.currentMode !== 'edit' || !editor || !outlineList) return;
+    const targetRoot = getTargetRoot();
+    if (window.DocFlow.currentMode !== 'edit' || !targetRoot || !outlineList) return;
 
-    const headings = editor.querySelectorAll('h1, h2, h3, h4');
+    const headings = targetRoot.querySelectorAll('h1, h2, h3, h4');
     outlineList.innerHTML = '';
 
     if (!headings.length) {

@@ -1137,8 +1137,9 @@ ${cleanHtml}
   // ==========================================================================
 
   async function saveAsDocx() {
+    const isDocxActive = window.DocxEditor && window.DocxEditor.isActive();
     const editor = $('#editor');
-    if (!editor) return;
+    if (!editor && !isDocxActive) return;
     const docTitle = getBaseName();
 
     showToast('Generating Word document (.docx)...', 'info');
@@ -1149,7 +1150,12 @@ ${cleanHtml}
       }
 
       const zip = new window.JSZip();
-      const cleanHtml = (window.DocFlow?.Find?.getCleanHtml ? window.DocFlow.Find.getCleanHtml() : editor.innerHTML) || '<p><br></p>';
+      let cleanHtml = '';
+      if (isDocxActive) {
+        cleanHtml = window.DocxEditor.getContentHtml();
+      } else {
+        cleanHtml = (window.DocFlow?.Find?.getCleanHtml ? window.DocFlow.Find.getCleanHtml() : editor.innerHTML) || '<p><br></p>';
+      }
 
       const xmlEsc = (str) => {
         if (!str) return '';

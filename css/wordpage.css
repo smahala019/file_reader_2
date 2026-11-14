@@ -1,0 +1,230 @@
+/* ================================================================
+   DocFlow — Word Multi-Page Document Editor (from wordpage.html)
+   Applies exclusively when a .docx / .doc file is opened
+   ================================================================ */
+
+:root {
+  --page-w: 210mm;
+  --page-h: 297mm;
+  --page-padding: 25mm;
+  --header-h: 15mm;
+  --footer-h: 15mm;
+  --gap: 10mm;
+  --docx-bar-bg: #2b579a;
+  --docx-bar-bg-dark: #1e3f6f;
+  --docx-workspace-bg: #f0f0f0;
+}
+
+/* ---------- Workspace ---------- */
+.docx-workspace,
+#workspace.docx-workspace {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  background: var(--docx-workspace-bg);
+  display: none;
+  z-index: 5;
+}
+
+.docx-workspace.visible,
+#workspace.docx-workspace.visible {
+  display: block;
+}
+
+.docx-workspace .workspace-inner,
+#workspace .workspace-inner {
+  padding: 20px 0 40px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--gap);
+  min-height: 100%;
+}
+
+/* ---------- Page ---------- */
+.docx-workspace .page {
+  position: relative;
+  width: var(--page-w);
+  height: var(--page-h);
+  background: #fff;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, .22), 0 0 0 1px rgba(0, 0, 0, .04);
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+/* ---------- Header & Footer ---------- */
+.docx-workspace .page-header,
+.docx-workspace .page-footer {
+  position: absolute;
+  left: var(--page-padding);
+  right: var(--page-padding);
+  height: var(--header-h);
+  z-index: 2;
+  box-sizing: border-box;
+}
+.docx-workspace .page-header { top: 0; }
+.docx-workspace .page-footer { bottom: 0; height: var(--footer-h); }
+
+/* Header/Footer not applied -> area stays reserved but completely blank */
+.docx-workspace .page-header.hf-hidden,
+.docx-workspace .page-footer.hf-hidden { display: none; }
+
+.docx-workspace .hf-area {
+  width: 100%;
+  height: 100%;
+  border-bottom: 1px dotted #bbb;
+  padding: 2mm 0;
+  font-size: 9pt;
+  color: #555;
+  line-height: 1.3;
+  overflow: hidden;
+  outline: none;
+  box-sizing: border-box;
+}
+.docx-workspace .page-footer .hf-area {
+  border-bottom: none;
+  border-top: 1px dotted #bbb;
+  padding: 2mm 0;
+}
+.docx-workspace .hf-area:focus { background: rgba(43, 87, 154, .04); }
+.docx-workspace .hf-area.empty-hf::before {
+  content: attr(data-placeholder);
+  color: #aaa;
+  font-style: italic;
+  pointer-events: none;
+}
+
+/* ---------- Body ---------- */
+.docx-workspace .page-body {
+  position: absolute;
+  top: var(--header-h);
+  bottom: var(--footer-h);
+  left: var(--page-padding);
+  right: var(--page-padding);
+  overflow: hidden;
+  z-index: 1;
+  box-sizing: border-box;
+}
+
+/* The continuous flow container.
+   NOTE: no ":last-child { margin-bottom:0 }" rule here on purpose —
+   uniform paragraph margins keep the pagination measurements exact,
+   which is what makes "previous page full → create next page" work. */
+.docx-workspace .doc-flow {
+  min-height: 100%;
+  outline: none;
+  font-family: Calibri, Arial, sans-serif;
+  font-size: 11pt;
+  line-height: 1.15;
+  color: #000;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+  hyphens: auto;
+  box-sizing: border-box;
+}
+.docx-workspace .doc-flow:focus { outline: none; }
+
+.docx-workspace .doc-flow p {
+  margin: 0 0 8pt 0;
+  padding: 0;
+  min-height: 1.15em;
+  orphans: 2;
+  widows: 2;
+  color: #000;
+}
+.docx-workspace .doc-flow h1 { font-size: 24pt; margin: 10pt 0 6pt; line-height: 1.2; color: #000; }
+.docx-workspace .doc-flow h2 { font-size: 18pt; margin: 8pt 0 4pt; line-height: 1.2; color: #000; }
+.docx-workspace .doc-flow h3 { font-size: 14pt; margin: 6pt 0 3pt; line-height: 1.2; color: #000; }
+
+.docx-workspace .doc-flow ul,
+.docx-workspace .doc-flow ol { margin: 0 0 8pt 0; padding-left: 28pt; color: #000; }
+.docx-workspace .doc-flow li { margin-bottom: 2pt; color: #000; }
+
+/* Placeholder only on the first page, only while the whole document is empty */
+.docx-workspace .doc-flow[data-empty="true"]::before {
+  content: attr(data-placeholder);
+  color: #999;
+  font-style: italic;
+  pointer-events: none;
+  position: absolute;
+}
+
+/* Page break visual indicator */
+.docx-workspace .page-break-mark {
+  height: 0;
+  border-top: 2px dashed #b88;
+  margin: 0;
+  visibility: hidden;
+}
+
+/* ---------- Status Bar DOCX Buttons ---------- */
+.statusbar .sb-btn {
+  background: rgba(255, 255, 255, .12);
+  border: 1px solid rgba(255, 255, 255, .2);
+  color: #fff;
+  font-size: 11px;
+  padding: 2px 9px;
+  border-radius: 3px;
+  cursor: pointer;
+  line-height: 1.4;
+  transition: background 0.15s ease;
+}
+.statusbar .sb-btn:hover { background: rgba(255, 255, 255, .25); }
+.statusbar .sb-btn.active {
+  background: rgba(255, 255, 255, .88);
+  color: #1e3f6f;
+  border-color: #fff;
+  font-weight: 600;
+}
+
+/* Scrollbar styling */
+.docx-workspace::-webkit-scrollbar { width: 12px; }
+.docx-workspace::-webkit-scrollbar-track { background: #ddd; }
+.docx-workspace::-webkit-scrollbar-thumb { background: #999; border-radius: 6px; border: 2px solid #ddd; }
+.docx-workspace::-webkit-scrollbar-thumb:hover { background: #777; }
+
+/* Dark mode theme support */
+[data-theme="dark"] .docx-workspace,
+[data-theme="dark"] #workspace.docx-workspace {
+  background: var(--bg-canvas, #0f172a);
+}
+[data-theme="dark"] .docx-workspace::-webkit-scrollbar-track { background: #1e293b; }
+[data-theme="dark"] .docx-workspace::-webkit-scrollbar-thumb { background: #475569; border-color: #1e293b; }
+
+/* Print */
+@media print {
+  body.docx-mode .statusbar,
+  body.docx-mode .topbar,
+  body.docx-mode .ribbon-container,
+  body.docx-mode .tab-bar,
+  body.docx-mode .find-bar,
+  body.docx-mode .outline-panel,
+  body.docx-mode .read-mode-action-bar,
+  body.docx-mode #editorWrap,
+  body.docx-mode #pdfWrap,
+  body.docx-mode #emptyState {
+    display: none !important;
+  }
+  body.docx-mode .docx-workspace,
+  body.docx-mode #workspace.docx-workspace {
+    overflow: visible !important;
+    background: #fff !important;
+    position: static !important;
+    inset: auto !important;
+    display: block !important;
+  }
+  body.docx-mode .workspace-inner,
+  body.docx-mode #workspace .workspace-inner {
+    padding: 0 !important;
+    gap: 0 !important;
+  }
+  body.docx-mode .page {
+    box-shadow: none !important;
+    page-break-after: always !important;
+    break-after: page !important;
+  }
+  body.docx-mode .page:last-child {
+    page-break-after: auto !important;
+  }
+}
