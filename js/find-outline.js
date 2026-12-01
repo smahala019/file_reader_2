@@ -132,6 +132,29 @@
   }
 
   function getCleanHtml() {
+    if (document.body.classList.contains('docx-mode')) {
+      const docxWs = document.getElementById('workspace');
+      if (!docxWs) return '';
+      const clone = docxWs.cloneNode(true);
+      clone.querySelectorAll('span[data-df-find]').forEach(s => {
+        const parent = s.parentNode;
+        if (parent) {
+          while (s.firstChild) parent.insertBefore(s.firstChild, s);
+          parent.removeChild(s);
+          parent.normalize();
+        }
+      });
+      clone.querySelectorAll('.df-selected-img').forEach(img => {
+        img.classList.remove('df-selected-img');
+      });
+      const blocks = [];
+      clone.querySelectorAll('.doc-flow').forEach(flow => {
+        Array.from(flow.children).forEach(b => {
+          if (b.tagName !== 'BR') blocks.push(b.outerHTML);
+        });
+      });
+      return blocks.length ? blocks.join('') : '<p><br></p>';
+    }
     const targetRoot = getTargetRoot();
     if (!targetRoot) return '';
     const clone = targetRoot.cloneNode(true);
@@ -260,11 +283,13 @@
     const targetRoot = getTargetRoot();
     if (!targetRoot) return;
 
+    const isDocx = document.body.classList.contains('docx-mode');
     // Collect all text nodes, strictly excluding any watermark nodes (Issue 5)
     const filter = {
       acceptNode(node) {
         if (!node.textContent || !node.textContent.trim()) return NodeFilter.FILTER_REJECT;
         if (isWatermarkNode(node)) return NodeFilter.FILTER_REJECT;
+        if (isDocx && !(node.parentElement && node.parentElement.closest('.doc-flow'))) return NodeFilter.FILTER_REJECT;
         return NodeFilter.FILTER_ACCEPT;
       }
     };

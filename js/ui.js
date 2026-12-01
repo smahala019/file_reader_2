@@ -26,6 +26,10 @@
 
   function showToast(message, type = 'info') {
     if (!message) return;
+    const slideshowOverlay = document.getElementById('slideshowOverlay');
+    if (slideshowOverlay && slideshowOverlay.classList.contains('show') && type !== 'error') {
+      return; // Inside Slide Show: suppress non-important notifications
+    }
     const now = Date.now();
     if (message === lastToastMsg && (now - lastToastTime) < 300) {
       return; // Ignore rapid spam
@@ -285,6 +289,10 @@
         return existing;
       }
 
+      if (this.activeId && document.body.classList.contains('docx-mode')) {
+        this.saveCurrent();
+      }
+
       const tab = {
         id: 't' + Date.now() + Math.random().toString(36).slice(2, 6),
         name,
@@ -310,10 +318,10 @@
     saveCurrent() {
       const t = this.get(this.activeId);
       if (t && t.type === 'edit' && window.DocFlow && window.DocFlow.currentMode === 'edit') {
-        const isDocx = t.name && (t.name.toLowerCase().endsWith('.docx') || t.name.toLowerCase().endsWith('.doc')) || t.fileType === 'DOCX' || t.fileType === 'Word';
-        if (isDocx && window.DocxEditor && window.DocxEditor.isActive()) {
-          t.content = window.DocxEditor.getContentHtml();
-          t.docxSettings = window.DocxEditor.getDocxSettings();
+        const isDocx = (t.name && (t.name.toLowerCase().endsWith('.docx') || t.name.toLowerCase().endsWith('.doc'))) || t.fileType === 'DOCX' || t.fileType === 'Word';
+        if (isDocx && window.DocEditor && window.DocEditor.isActive && window.DocEditor.isActive()) {
+          t.content = window.DocEditor.getContentHtml();
+          t.docxSettings = window.DocEditor.getSettings();
           t.modified = window.DocFlow.isModified || false;
           const ws = document.getElementById('workspace');
           if (ws) t.scroll = ws.scrollTop;
@@ -360,40 +368,23 @@
         if (editorWrap) editorWrap.scrollTop = tab.scroll || 0;
         window.DocFlow?.Editor?.resetHistoryForTab?.(tab.content);
 
-        // DOCX Multi-Page Editor Mode (integrated from wordpage.html exclusively for .docx/.doc)
+        // DOCX Multi-Page Editor Mode (merged from wordpage.html exclusively for .docx/.doc)
         const isDocxDoc = (tab.name && (tab.name.toLowerCase().endsWith('.docx') || tab.name.toLowerCase().endsWith('.doc'))) ||
           tab.fileType === 'DOCX' || tab.fileType === 'Word';
         const docxWs = document.getElementById('workspace');
-        const pageIndWrap = document.getElementById('docxPageIndicatorWrap');
-        const hfBtnsWrap = document.getElementById('docxHfButtonsWrap');
 
         if (isDocxDoc) {
           document.body.classList.add('docx-mode');
-          if (docxWs) {
-            docxWs.classList.add('visible');
-            docxWs.style.display = 'block';
-          }
           if (editorWrap) editorWrap.style.display = 'none';
-          if (pageIndWrap) pageIndWrap.style.display = 'inline-flex';
-          if (hfBtnsWrap) hfBtnsWrap.style.display = 'inline-flex';
-          const wcItem = $('#wordCountItem');
-          if (wcItem) wcItem.style.display = 'inline-flex';
-          const lnWrap = $('#lineInfoWrap');
-          if (lnWrap) lnWrap.style.display = 'inline-flex';
-
-          if (window.DocxEditor) {
-            window.DocxEditor.loadDocument(tab.content, tab.docxSettings);
-            if (tab.scroll && docxWs) docxWs.scrollTop = tab.scroll;
+          if (window.DocEditor && window.DocEditor.loadContent) {
+            window.DocEditor.loadContent(tab.content, tab.docxSettings);
+            if (tab.scroll && docxWs) {
+              requestAnimationFrame(() => { docxWs.scrollTop = tab.scroll; });
+            }
           }
         } else {
           document.body.classList.remove('docx-mode');
-          if (docxWs) {
-            docxWs.classList.remove('visible');
-            docxWs.style.display = 'none';
-          }
           if (editorWrap) editorWrap.style.display = '';
-          if (pageIndWrap) pageIndWrap.style.display = 'none';
-          if (hfBtnsWrap) hfBtnsWrap.style.display = 'none';
         }
 
         // Auto-adjust editor canvas for Excel / CSV mode (Bug 6)
@@ -510,15 +501,6 @@
         }
       } else if (tab.type === 'pdf') {
         document.body.classList.remove('docx-mode');
-        const docxWs = document.getElementById('workspace');
-        if (docxWs) {
-          docxWs.classList.remove('visible');
-          docxWs.style.display = 'none';
-        }
-        const pageIndWrap = document.getElementById('docxPageIndicatorWrap');
-        if (pageIndWrap) pageIndWrap.style.display = 'none';
-        const hfBtnsWrap = document.getElementById('docxHfButtonsWrap');
-        if (hfBtnsWrap) hfBtnsWrap.style.display = 'none';
 
         const domInspectorModal = $('#htmlDomInspectorModal');
         if (domInspectorModal && domInspectorModal.classList.contains('show')) {
@@ -635,15 +617,6 @@
         document.body.classList.remove('slide-deck-mode', 'docx-mode');
         const sb = $('#pptxSlideSidebar');
         if (sb) sb.style.display = 'none';
-        const docxWs = document.getElementById('workspace');
-        if (docxWs) {
-          docxWs.classList.remove('visible');
-          docxWs.style.display = 'none';
-        }
-        const pageIndWrap = document.getElementById('docxPageIndicatorWrap');
-        if (pageIndWrap) pageIndWrap.style.display = 'none';
-        const hfBtnsWrap = document.getElementById('docxHfButtonsWrap');
-        if (hfBtnsWrap) hfBtnsWrap.style.display = 'none';
         const edWrap = document.getElementById('editorWrap');
         if (edWrap) {
           edWrap.classList.remove('is-excel-mode');
@@ -692,15 +665,6 @@
       document.body.classList.remove('slide-deck-mode', 'docx-mode');
       const sb = $('#pptxSlideSidebar');
       if (sb) sb.style.display = 'none';
-      const docxWs = document.getElementById('workspace');
-      if (docxWs) {
-        docxWs.classList.remove('visible');
-        docxWs.style.display = 'none';
-      }
-      const pageIndWrap = document.getElementById('docxPageIndicatorWrap');
-      if (pageIndWrap) pageIndWrap.style.display = 'none';
-      const hfBtnsWrap = document.getElementById('docxHfButtonsWrap');
-      if (hfBtnsWrap) hfBtnsWrap.style.display = 'none';
       const edWrap = document.getElementById('editorWrap');
       if (edWrap) {
         edWrap.classList.remove('is-excel-mode');

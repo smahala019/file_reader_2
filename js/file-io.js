@@ -706,8 +706,25 @@
       });
 
       const parser = new DOMParser();
+      let importedRatio = '16:9';
+      const presFile = zip.file('ppt/presentation.xml');
+      if (presFile) {
+        try {
+          const presXml = await presFile.async('string');
+          const presDoc = parser.parseFromString(presXml, 'application/xml');
+          const sldSz = presDoc.querySelector('p\\:sldSz, sldSz');
+          if (sldSz) {
+            const cx = parseInt(sldSz.getAttribute('cx') || '0', 10);
+            const cy = parseInt(sldSz.getAttribute('cy') || '0', 10);
+            const szType = (sldSz.getAttribute('type') || '').toLowerCase();
+            if (szType.includes('4x3') || (cx > 0 && cy > 0 && (cx / cy) <= 1.45)) {
+              importedRatio = '4:3';
+            }
+          }
+        } catch (_) {}
+      }
       let html = `<div style="margin-bottom:14px;"><strong><i class="fas fa-file-powerpoint" style="color:#ea580c;"></i> ${escHtml(filename)}</strong> — ${slideFileNames.length} slide(s)</div>`;
-      html += '<div class="pptx-container">';
+      html += `<div class="pptx-container" data-slide-ratio="${importedRatio}">`;
 
       for (let i = 0; i < slideFileNames.length; i++) {
         const slidePath = slideFileNames[i];
@@ -831,7 +848,7 @@
         const animAttr = hasAnimation ? ' data-animation="fade-in"' : '';
 
         html += `
-          <div class="pptx-slide-wrapper" data-transition="${slideTransition}" style="position:relative;margin:28px auto;max-width:850px;">
+          <div class="pptx-slide-wrapper" data-transition="${slideTransition}" data-slide-ratio="${importedRatio}" style="position:relative;margin:28px auto;max-width:${importedRatio === '4:3' ? '720px' : '850px'};">
             <div class="slide-quick-action-bar" contenteditable="false">
               <button class="slide-plus-action-btn" title="Add elements to slide (+)" aria-label="Add elements to slide">
                 <i class="fas fa-plus"></i>
@@ -1137,7 +1154,7 @@ ${cleanHtml}
   // ==========================================================================
 
   async function saveAsDocx() {
-    const isDocxActive = window.DocxEditor && window.DocxEditor.isActive();
+    const isDocxActive = window.DocEditor && window.DocEditor.isActive && window.DocEditor.isActive();
     const editor = $('#editor');
     if (!editor && !isDocxActive) return;
     const docTitle = getBaseName();
@@ -1152,7 +1169,7 @@ ${cleanHtml}
       const zip = new window.JSZip();
       let cleanHtml = '';
       if (isDocxActive) {
-        cleanHtml = window.DocxEditor.getContentHtml();
+        cleanHtml = window.DocEditor.getContentHtml();
       } else {
         cleanHtml = (window.DocFlow?.Find?.getCleanHtml ? window.DocFlow.Find.getCleanHtml() : editor.innerHTML) || '<p><br></p>';
       }
@@ -1714,6 +1731,11 @@ ${cleanHtml}
       slidesData.forEach((_, idx) => {
         sldIdLst += `<p:sldId id="${256 + idx}" r:id="rId${idx + 2}"/>`;
       });
+      const isRatio4x3 = document.body.classList.contains('ppt-standard-4-3') ||
+        !!editor.querySelector('[data-slide-ratio="4:3"]');
+      const sldSzTag = isRatio4x3
+        ? '<p:sldSz cx="9144000" cy="6858000" type="screen4x3"/>'
+        : '<p:sldSz cx="12192000" cy="6858000" type="screen16x9"/>';
       zip.file('ppt/presentation.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
   <p:sldMasterIdLst>
@@ -1722,7 +1744,7 @@ ${cleanHtml}
   <p:sldIdLst>
     ${sldIdLst}
   </p:sldIdLst>
-  <p:sldSz cx="12192000" cy="6858000" type="screen16x9"/>
+  ${sldSzTag}
   <p:notesSz cx="6858000" cy="9144000"/>
 </p:presentation>`);
 

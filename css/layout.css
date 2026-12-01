@@ -3082,47 +3082,71 @@ body.slide-deck-mode .editor-wrap {
   }
   body.slide-deck-mode .main-content,
   body.slide-deck-mode #mainContent {
-    flex-direction: row !important;
+    flex-direction: column !important;
     display: flex !important;
     overflow: hidden !important;
     height: 100% !important;
   }
   body.slide-deck-mode .pptx-slide-sidebar {
-    width: 120px !important;
-    min-width: 90px !important;
-    max-width: 130px !important;
-    height: 100% !important;
-    max-height: 100% !important;
-    border-right: 1px solid var(--border) !important;
+    width: 100% !important;
+    min-width: 100% !important;
+    max-width: 100% !important;
+    height: auto !important;
+    max-height: none !important;
+    border-right: none !important;
     border-top: none !important;
-    border-bottom: none !important;
+    border-bottom: 1px solid var(--border) !important;
     flex-direction: column !important;
     order: 0 !important;
     flex-shrink: 0 !important;
     display: flex !important;
   }
   .pptx-sidebar-header {
-    padding: 6px 8px !important;
-    font-size: 11px !important;
+    padding: 5px 10px !important;
+    font-size: 11.5px !important;
+    min-height: 30px !important;
   }
   .pptx-sidebar-thumbnails {
-    flex-direction: column !important;
-    overflow-x: hidden !important;
-    overflow-y: auto !important;
-    padding: 6px 4px !important;
-    gap: 8px !important;
+    display: flex !important;
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+    padding: 6px 8px !important;
+    gap: 6px !important;
     -webkit-overflow-scrolling: touch !important;
-    flex: 1 !important;
+    scroll-snap-type: x proximity;
+    flex: none !important;
+    align-items: stretch !important;
+    scrollbar-width: thin;
   }
   .pptx-thumbnail-item {
-    min-width: 100% !important;
-    max-width: 100% !important;
+    flex: 0 0 calc((100% - 12px) / 3) !important;
+    width: calc((100% - 12px) / 3) !important;
+    min-width: calc((100% - 12px) / 3) !important;
+    max-width: calc((100% - 12px) / 3) !important;
     padding: 4px !important;
+    gap: 4px !important;
+    align-items: center !important;
     box-sizing: border-box !important;
+    scroll-snap-align: start;
+  }
+  .pptx-thumbnail-num {
+    min-width: 12px !important;
+    font-size: 10px !important;
+    padding-top: 0 !important;
+    text-align: center !important;
+  }
+  .pptx-thumbnail-card-wrap {
+    flex: 1 1 0% !important;
+    min-width: 0 !important;
+    overflow: hidden !important;
   }
   .pptx-thumbnail-preview {
     width: 100% !important;
     height: 48px !important;
+    aspect-ratio: 16 / 9 !important;
+    padding: 4px 5px !important;
   }
   .editor-wrap,
   #editorWrap {
@@ -3162,13 +3186,14 @@ body.slide-deck-mode .editor-wrap {
   body.slide-deck-mode .editor-wrap {
     flex: 1 1 0% !important;
     min-width: 0 !important;
-    width: auto !important;
-    height: 100% !important;
-    padding: 12px 8px !important;
+    width: 100% !important;
+    height: auto !important;
+    padding: 8px !important;
     display: flex !important;
-    justify-content: center !important;
-    align-items: flex-start !important;
-    overflow-x: auto !important;
+    flex-direction: column !important;
+    justify-content: flex-start !important;
+    align-items: stretch !important;
+    overflow-x: hidden !important;
     overflow-y: auto !important;
     order: 1 !important;
   }
@@ -3204,50 +3229,28 @@ body.slide-deck-mode .editor-wrap {
     border-width: 2px !important;
   }
   .editor-page.is-pptx-deck {
+    flex: 1 1 auto !important;
     width: 100% !important;
     max-width: 100% !important;
+    min-height: 100% !important;
     padding: 0 !important;
-    margin: 0 auto !important;
-    box-shadow: 0 4px 16px rgba(0,0,0,0.12) !important;
+    margin: 0 !important;
+    box-shadow: none !important;
     background: transparent !important;
     display: flex !important;
     flex-direction: column !important;
   }
   .pptx-slide-card {
+    flex: 1 1 auto !important;
     width: 100% !important;
     max-width: 100% !important;
-    aspect-ratio: 16 / 9 !important;
-    min-height: unset !important;
+    aspect-ratio: auto !important;
+    min-height: 100% !important;
+    max-height: none !important;
     height: auto !important;
-    padding: 14px !important;
+    padding: 18px 14px !important;
     box-sizing: border-box !important;
   }
-
-@media (max-width: 480px) {
-  body.slide-deck-mode .pptx-slide-sidebar {
-    width: 105px !important;
-    min-width: 95px !important;
-    max-width: 115px !important;
-  }
-  .pptx-sidebar-header {
-    padding: 6px 4px !important;
-  }
-  .pptx-sidebar-title {
-    font-size: 11px !important;
-    gap: 4px !important;
-    white-space: nowrap !important;
-  }
-  .pptx-sidebar-title span {
-    display: inline !important;
-    white-space: nowrap !important;
-  }
-  .pptx-thumbnail-preview {
-    height: 40px !important;
-  }
-  .pptx-slide-card {
-    padding: 10px !important;
-  }
-}
   .empty-state {
     padding: 14px 10px 60px !important;
     gap: 14px !important;
@@ -3450,6 +3453,24 @@ body.slide-deck-mode .editor-wrap {
 }
 
 @media (max-width: 480px) {
+  .pptx-sidebar-header {
+    padding: 4px 8px !important;
+  }
+  .pptx-sidebar-title {
+    font-size: 11px !important;
+    gap: 4px !important;
+    white-space: nowrap !important;
+  }
+  .pptx-sidebar-title span {
+    display: inline !important;
+    white-space: nowrap !important;
+  }
+  .pptx-thumbnail-preview {
+    height: 42px !important;
+  }
+  .pptx-slide-card {
+    padding: 14px 12px !important;
+  }
   .drop-title {
     font-size: 14px !important;
   }
@@ -3480,4 +3501,114 @@ body.slide-deck-mode .editor-wrap {
 body.reading-mode #editor {
   user-select: text !important;
   caret-color: transparent !important;
+}
+
+/* Word (.docx/.doc) Real Footer Status Bar — Page, Words, Chars, Line & Col on left side */
+body:not(.docx-mode) #docxPageInfoItem {
+  display: none !important;
+}
+body.docx-mode #docxPageInfoItem,
+body.docx-mode #wordCountItem,
+body.docx-mode #charCountItem,
+body.docx-mode #lineInfoWrap {
+  display: inline-flex !important;
+}
+.docx-col-icon {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  body.docx-mode #statusbar {
+    height: 24px !important;
+    min-height: 24px !important;
+    flex-wrap: nowrap !important;
+    white-space: nowrap !important;
+    padding: 0 6px !important;
+    gap: 5px !important;
+    font-size: 9.5px !important;
+    overflow: hidden !important;
+  }
+  body.docx-mode #statusbar .status-left {
+    display: flex !important;
+    flex-wrap: nowrap !important;
+    align-items: center !important;
+    gap: 6px !important;
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+    scrollbar-width: none !important;
+  }
+  body.docx-mode #statusbar .status-left::-webkit-scrollbar {
+    display: none !important;
+  }
+  body.docx-mode #statusbar #docxPageInfoItem,
+  body.docx-mode #statusbar #wordCountItem,
+  body.docx-mode #statusbar #charCountItem,
+  body.docx-mode #statusbar #lineInfoWrap {
+    display: inline-flex !important;
+    flex: 0 0 auto !important;
+    align-items: center !important;
+    gap: 2px !important;
+    font-size: 9.5px !important;
+    white-space: nowrap !important;
+  }
+  body.docx-mode #statusbar #pageIndicator .page-label,
+  body.docx-mode #statusbar #wordCount .word-unit,
+  body.docx-mode #statusbar #charCount .char-unit,
+  body.docx-mode #statusbar #lineCount .ln-space,
+  body.docx-mode #statusbar #lineCount .col-space {
+    display: none !important;
+  }
+  body.docx-mode #statusbar #charCount,
+  body.docx-mode #statusbar #charCount .char-num {
+    display: inline !important;
+  }
+  body.docx-mode #statusbar #lineCount {
+    display: inline-flex !important;
+    align-items: center !important;
+    white-space: nowrap !important;
+  }
+  body.docx-mode #statusbar #lineCount .docx-col-icon {
+    display: inline-block !important;
+    margin: 0 2px 0 1px !important;
+  }
+  body.docx-mode #statusbar .status-center {
+    flex: 0 1 auto !important;
+    min-width: 0 !important;
+    justify-content: center !important;
+    overflow: hidden !important;
+  }
+  body.docx-mode #statusbar .status-credit {
+    font-size: 8px !important;
+    white-space: nowrap !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    max-width: 100% !important;
+  }
+  body.docx-mode #statusbar .status-right {
+    flex: 0 0 auto !important;
+    gap: 5px !important;
+    font-size: 9px !important;
+    white-space: nowrap !important;
+  }
+}
+
+@media (max-width: 480px) {
+  body.docx-mode #statusbar {
+    padding: 0 5px !important;
+    gap: 4px !important;
+  }
+  body.docx-mode #statusbar .status-left {
+    gap: 5px !important;
+  }
+  body.docx-mode #statusbar #docxPageInfoItem,
+  body.docx-mode #statusbar #wordCountItem,
+  body.docx-mode #statusbar #charCountItem,
+  body.docx-mode #statusbar #lineInfoWrap {
+    font-size: 9px !important;
+  }
+  body.docx-mode #statusbar #modeInfo {
+    display: none !important;
+  }
 }

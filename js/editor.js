@@ -75,8 +75,8 @@
 
   // Force Caret and Status Bar to Line 1, Column 1 on Document Creation (Issue 3)
   function setCursorToStart() {
-    if (document.body.classList.contains('docx-mode') && window.DocxEditor) {
-      window.DocxEditor.focus();
+    if (document.body.classList.contains('docx-mode') && window.DocEditor && window.DocEditor.focus) {
+      window.DocEditor.focus();
       return;
     }
     if (!editor) return;
@@ -101,8 +101,8 @@
   }
 
   function focusEditor(force = false) {
-    if (document.body.classList.contains('docx-mode') && window.DocxEditor) {
-      window.DocxEditor.focus();
+    if (document.body.classList.contains('docx-mode') && window.DocEditor && window.DocEditor.focus) {
+      window.DocEditor.focus();
       restoreSelection();
       return;
     }
@@ -157,8 +157,8 @@
 
   // Safe Insertion at Caret Position (Guaranteed safe execution across browsers)
   function insertNodeAtCursor(node) {
-    if (document.body.classList.contains('docx-mode') && window.DocxEditor) {
-      const activeFlow = window.DocxEditor.getActiveFlow();
+    if (document.body.classList.contains('docx-mode') && window.DocEditor && window.DocEditor.getActiveFlow) {
+      const activeFlow = window.DocEditor.getActiveFlow();
       if (activeFlow) {
         restoreSelection();
         const sel = window.getSelection();
@@ -191,7 +191,7 @@
           }
           savedSelection = range.cloneRange();
         } catch (_) {}
-        window.DocxEditor.schedulePaginate();
+        if (window.DocEditor.repaginate) window.DocEditor.repaginate();
         notifyChange();
         return;
       }
@@ -332,6 +332,9 @@
       const r = curSel.getRangeAt(0);
       r.collapse(false);
       savedSelection = r.cloneRange();
+    }
+    if (document.body.classList.contains('docx-mode') && window.DocEditor?.repaginate) {
+      window.DocEditor.repaginate();
     }
     notifyChange();
     return null;
@@ -838,8 +841,8 @@
   // Command Execution
   function execCmd(cmd, value = null) {
     if (cmd === 'undo') {
-      if (document.body.classList.contains('docx-mode') && window.DocxEditor) {
-        window.DocxEditor.doUndo();
+      if (document.body.classList.contains('docx-mode') && window.DocEditor && window.DocEditor.undo) {
+        window.DocEditor.undo();
         updateToolbarState();
         return true;
       }
@@ -847,8 +850,8 @@
       updateToolbarState();
       return true;
     } else if (cmd === 'redo') {
-      if (document.body.classList.contains('docx-mode') && window.DocxEditor) {
-        window.DocxEditor.doRedo();
+      if (document.body.classList.contains('docx-mode') && window.DocEditor && window.DocEditor.redo) {
+        window.DocEditor.redo();
         updateToolbarState();
         return true;
       }
@@ -1053,8 +1056,8 @@
     updateToolbarState();
     notifyChange();
     saveSnapshot();
-    if (document.body.classList.contains('docx-mode') && window.DocxEditor) {
-      window.DocxEditor.schedulePaginate();
+    if (document.body.classList.contains('docx-mode') && window.DocEditor && window.DocEditor.repaginate) {
+      window.DocEditor.repaginate();
     }
 
     const cmdNames = {
@@ -1222,6 +1225,9 @@
   // Word and Character Counts (Accurate 0 chars when blank, strip phantom trailing newlines)
   function updateCounts() {
     if (document.body.classList.contains('docx-mode')) {
+      if (window.DocEditor && window.DocEditor.updateCounts) {
+        window.DocEditor.updateCounts();
+      }
       return;
     }
     if (!editor) return;
@@ -1234,7 +1240,7 @@
     const words = cleanText ? cleanText.split(/\s+/).filter(Boolean).length : 0;
     const chars = cleanText.length === 0 ? 0 : rawText.length;
 
-    const wordCountEl = $('#wordCount');
+    const wordCountEl = document.querySelector('#statusbar #wordCount') || $('#wordCount');
     const charCountEl = $('#charCount');
 
     if (wordCountEl) {
@@ -1249,9 +1255,8 @@
     if (!lineCountEl) return;
 
     if (document.body.classList.contains('docx-mode')) {
-      const caretEl = document.getElementById('caretInfo');
-      if (caretEl && caretEl.textContent) {
-        lineCountEl.textContent = caretEl.textContent.replace('Line', 'Ln');
+      if (window.DocEditor && window.DocEditor.updateCaret) {
+        window.DocEditor.updateCaret();
       }
       return;
     }
@@ -4697,9 +4702,11 @@
     // Selection Change Listener (Keeps formatting buttons in sync with cursor & prevents lost focus - Issue 2 & Issue 3)
     document.addEventListener('selectionchange', () => {
       if (window.DocFlow.currentMode !== 'edit') return;
+      const docxWs = document.getElementById('workspace');
       try {
         const sel = window.getSelection();
-        if (sel && sel.rangeCount > 0 && editor && (editor.contains(sel.getRangeAt(0).commonAncestorContainer) || editor === sel.getRangeAt(0).commonAncestorContainer)) {
+        const inDocx = docxWs && document.body.classList.contains('docx-mode') && sel && sel.rangeCount > 0 && docxWs.contains(sel.getRangeAt(0).commonAncestorContainer);
+        if (sel && sel.rangeCount > 0 && (inDocx || (editor && (editor.contains(sel.getRangeAt(0).commonAncestorContainer) || editor === sel.getRangeAt(0).commonAncestorContainer)))) {
           savedSelection = sel.getRangeAt(0).cloneRange();
           let node = sel.getRangeAt(0).commonAncestorContainer;
           if (node.nodeType === Node.TEXT_NODE) node = node.parentElement;
@@ -4715,7 +4722,8 @@
       selChangeTimer = setTimeout(() => {
         try {
           const sel = window.getSelection();
-          if (sel && sel.rangeCount && editor.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+          const inDocx = docxWs && document.body.classList.contains('docx-mode') && sel && sel.rangeCount > 0 && docxWs.contains(sel.getRangeAt(0).commonAncestorContainer);
+          if (sel && sel.rangeCount && (inDocx || (editor && editor.contains(sel.getRangeAt(0).commonAncestorContainer)))) {
             updateToolbarState();
             updateCursorPos();
           }
@@ -4916,7 +4924,7 @@
       }
 
       // Issue 2: Prevent unwanted automatic scrolling when user types, moves cursor, or places caret
-      if (Date.now() < lockAutoScrollUntil && !isManualTouchScrolling) {
+      if (Date.now() < lockAutoScrollUntil && !isManualTouchScrolling && !document.body.classList.contains('slide-deck-mode')) {
         isApplyingControlledScroll = true;
         editorWrap.scrollTop = userManualScrollTop;
         lastControlledScrollTop = userManualScrollTop;

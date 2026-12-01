@@ -502,6 +502,43 @@
   }
 
   // Helper to apply saved layout settings to the DOM
+  const DOCX_PAPER_SIZES_MM = {
+    letter: [215.9, 279.4],
+    a4: [210, 297],
+    legal: [215.9, 355.6],
+    executive: [184.15, 266.7],
+    a3: [297, 420],
+    a5: [148, 210],
+    b4: [250, 353],
+    b5: [182, 257],
+    tabloid: [279.4, 431.8],
+    statement: [139.7, 215.9],
+    envelope: [110, 220]
+  };
+
+  function applyDocxPaperSize(size) {
+    if (!document.body.classList.contains('docx-mode') || !window.DocEditor?.setPaperSize || size === 'custom') {
+      return false;
+    }
+    if (size === 'full') {
+      window.DocEditor.setPaperSize(210, 297, true);
+      return true;
+    }
+    if (size && typeof size === 'object') {
+      const { width = 816, height = 1056 } = size;
+      const wMm = Math.max(80, Math.round(width * 25.4 / 96 * 10) / 10);
+      const hMm = Math.max(80, Math.round(height * 25.4 / 96 * 10) / 10);
+      window.DocEditor.setPaperSize(wMm, hMm, false);
+      return true;
+    }
+    const mm = DOCX_PAPER_SIZES_MM[size];
+    if (mm) {
+      window.DocEditor.setPaperSize(mm[0], mm[1], false);
+      return true;
+    }
+    return false;
+  }
+
   function applyLayoutSettings(settings) {
     if (!settings) return;
     const page = $('.editor-page');
@@ -528,12 +565,17 @@
     // 2. Size
     if (settings.size) {
       if (typeof settings.size === 'string') {
-        if (typeof applyPageSize === 'function') applyPageSize(settings.size, false);
+        if (typeof applyPageSize === 'function') {
+          applyPageSize(settings.size, false);
+        } else {
+          applyDocxPaperSize(settings.size);
+        }
         $$('#pageSizePopover .margin-opt-item[data-size]').forEach(el => {
           el.classList.toggle('active', el.dataset.size === settings.size);
         });
       } else if (typeof settings.size === 'object') {
         const { width = 816, height = 1056 } = settings.size;
+        applyDocxPaperSize(settings.size);
         page.style.maxWidth = `${width}px`;
         page.style.width = `${width}px`;
         page.style.minHeight = `${height}px`;
@@ -541,6 +583,7 @@
     }
 
     // 3. Page Color
+    const wpApp = $('#wordpageApp');
     if (settings.pageColor) {
       const color = settings.pageColor;
       const bgInput = $('#layoutPageBgInput');
@@ -552,11 +595,16 @@
       if (wrap && wrap.classList.contains('full-size-active')) {
         wrap.style.setProperty('background-color', color, 'important');
       }
+      if (wpApp && document.body.classList.contains('docx-mode')) {
+        wpApp.style.setProperty('--docx-page-bg', color);
+      }
       const excelContainer = document.querySelector('.excel-spreadsheet-container');
       if (excelContainer) {
         excelContainer.style.setProperty('background-color', color, 'important');
         excelContainer.style.setProperty('--excel-sheet-bg', color);
       }
+    } else if (wpApp && document.body.classList.contains('docx-mode')) {
+      wpApp.style.removeProperty('--docx-page-bg');
     }
 
     // 4. Spacing (Paragraph Spacing)
@@ -1206,16 +1254,6 @@
       const pptSidebar = $('#pptxSlideSidebar');
       if (pptSidebar) pptSidebar.style.display = 'none';
 
-      const docxWs = document.getElementById('workspace');
-      if (docxWs) {
-        docxWs.classList.remove('visible');
-        docxWs.style.display = 'none';
-      }
-      const pageIndWrap = document.getElementById('docxPageIndicatorWrap');
-      if (pageIndWrap) pageIndWrap.style.display = 'none';
-      const hfBtnsWrap = document.getElementById('docxHfButtonsWrap');
-      if (hfBtnsWrap) hfBtnsWrap.style.display = 'none';
-
       $('#editorWrap')?.classList.remove('is-excel-mode');
       const edWrap = document.getElementById('editorWrap');
       if (edWrap) edWrap.style.display = '';
@@ -1668,6 +1706,15 @@
             if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.closest?.('.doc-note-body, .excel-note-body, .doc-shape-text-editor, .doc-note-title'))) {
               return; // Allow native form input and note/shape undo
             }
+            if (document.body.classList.contains('docx-mode')) {
+              if (e.target && e.target.closest && e.target.closest('#workspace')) {
+                return; // Handled by wordpage.html onDocKeydown
+              }
+              e.preventDefault();
+              if (e.shiftKey) window.DocEditor?.redo?.();
+              else window.DocEditor?.undo?.();
+              return;
+            }
             e.preventDefault();
             if (window.DocFlow.currentMode === 'view' && window.DocFlow.PDF?.undoPdf) {
               window.DocFlow.PDF.undoPdf();
@@ -1680,6 +1727,14 @@
           case 'y':
             if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.closest?.('.doc-note-body, .excel-note-body, .doc-shape-text-editor, .doc-note-title'))) {
               return; // Allow native form input and note/shape redo
+            }
+            if (document.body.classList.contains('docx-mode')) {
+              if (e.target && e.target.closest && e.target.closest('#workspace')) {
+                return; // Handled by wordpage.html onDocKeydown
+              }
+              e.preventDefault();
+              window.DocEditor?.redo?.();
+              return;
             }
             e.preventDefault();
             if (window.DocFlow.currentMode === 'view' && window.DocFlow.PDF?.redoPdf) {
@@ -2962,39 +3017,112 @@
   // PowerPoint Slide Deck Management & Sidebar (Issue 1 & 5)
   let currentActiveSlideIndex = 0;
 
-  function checkSlideOverflow(slideCard, showToastNotice = false) {
-    if (!slideCard) return;
+  function isSlideOverflowing(slideCard) {
+    if (!slideCard) return false;
+    if (slideCard.scrollHeight > (slideCard.clientHeight + 2)) return true;
+    if (slideCard.scrollWidth > (slideCard.clientWidth + 2)) return true;
+    const bounded = slideCard.querySelectorAll('.slide-content-box, .slide-nested-card, .slide-freeform-rect, .slide-title-box, .pptx-slide-body');
+    for (const el of bounded) {
+      const cs = window.getComputedStyle(el);
+      if (cs.overflowY === 'hidden' || (el.style.maxHeight && el.style.maxHeight !== 'none')) {
+        if (el.scrollHeight > (el.clientHeight + 2)) return true;
+      }
+      if (el.scrollWidth > (el.clientWidth + 4)) return true;
+    }
+    return false;
+  }
+
+  function manageCurrentSlideFit(slideCard) {
+    if (!slideCard || !isSlideOverflowing(slideCard)) return true;
+
+    // Try managing within current slide boundaries via wrapping/spacing compaction (never shrinks font size)
+    slideCard.querySelectorAll('.slide-content-box, .slide-nested-card, .slide-freeform-rect, .slide-title-box, .pptx-slide-body, p, div').forEach(el => {
+      if (el.scrollWidth > (el.clientWidth + 2)) {
+        el.style.overflowWrap = 'anywhere';
+        el.style.wordBreak = 'break-word';
+      }
+    });
+
+    if (isSlideOverflowing(slideCard)) {
+      const spaceEls = slideCard.querySelectorAll('.slide-content-box, .slide-title-box, .pptx-slide-body, .slide-nested-card, p, h1, h2, h3, h4');
+      spaceEls.forEach(el => {
+        const cs = window.getComputedStyle(el);
+        const mt = parseFloat(cs.marginTop) || 0;
+        const mb = parseFloat(cs.marginBottom) || 0;
+        if (mt > 4) el.style.marginTop = '4px';
+        if (mb > 4) el.style.marginBottom = '4px';
+      });
+    }
+
+    return !isSlideOverflowing(slideCard);
+  }
+
+  function applyPptSlideSize(ratioKey = '16:9', notify = true) {
+    const is43 = ratioKey === '4:3';
+    document.body.classList.toggle('ppt-standard-4-3', is43);
+    const editor = $('#editor');
+    if (editor) {
+      editor.dataset.slideRatio = ratioKey;
+      editor.querySelectorAll('.pptx-slide-wrapper, .pptx-slide-card').forEach(el => {
+        el.dataset.slideRatio = ratioKey;
+        if (el.classList.contains('pptx-slide-wrapper')) {
+          el.style.maxWidth = is43 ? '720px' : '850px';
+        }
+      });
+      editor.querySelectorAll('.pptx-slide-card').forEach(card => {
+        checkSlideOverflow(card, false);
+      });
+    }
+    const labelEl = $('#pptSlideSizeLabel');
+    if (labelEl) labelEl.textContent = ratioKey;
+    $$('#pptSlideSizePopover .spacing-opt-item[data-ppt-ratio]').forEach(el => {
+      el.classList.toggle('active', el.dataset.pptRatio === ratioKey);
+    });
+    if (notify) {
+      showToast(is43 ? 'Slide Size: Standard 4:3 (10 × 7.5 in)' : 'Slide Size: Widescreen 16:9 (13.333 × 7.5 in)', 'info');
+    }
+  }
+
+  function checkSlideOverflow(slideCard, showToastNotice = false, forceWarn = false) {
+    if (!slideCard) return false;
     const wrapper = slideCard.closest('.pptx-slide-wrapper') || slideCard;
     let warningPill = wrapper.querySelector('.slide-overflow-warning');
-    const isOverflowing = slideCard.scrollHeight > (slideCard.clientHeight + 4);
+    const isOverflowing = isSlideOverflowing(slideCard);
 
-    if (isOverflowing) {
+    if (slideCard._warnClearTimer) {
+      clearTimeout(slideCard._warnClearTimer);
+      slideCard._warnClearTimer = null;
+    }
+
+    if (isOverflowing || forceWarn) {
       slideCard.classList.add('has-overflow');
       if (!warningPill) {
         warningPill = document.createElement('div');
         warningPill.className = 'slide-overflow-warning';
         warningPill.innerHTML = `
           <i class="fas fa-triangle-exclamation" style="color:#b45309;"></i>
-          <span>Text exceeds slide boundaries!</span>
-          <button type="button" class="slide-autofit-btn" title="Auto-reduce font size to fit slide">
-            <i class="fas fa-compress-alt"></i> Auto-Fit Text
-          </button>
+          <span>Slide limit reached — shorten text or add a new slide.</span>
         `;
-        warningPill.querySelector('.slide-autofit-btn').addEventListener('click', e => {
-          e.stopPropagation();
-          autoFitSlideText(slideCard, true);
-        });
         wrapper.appendChild(warningPill);
+      }
+      if (!isOverflowing && forceWarn) {
+        slideCard._warnClearTimer = setTimeout(() => {
+          if (!isSlideOverflowing(slideCard)) {
+            slideCard.classList.remove('has-overflow');
+            wrapper.querySelector('.slide-overflow-warning')?.remove();
+          }
+        }, 3200);
       }
       if (showToastNotice && !slideCard._overflowToastShown) {
         slideCard._overflowToastShown = true;
-        showToast('Text exceeds slide boundaries! Click Auto-Fit or shorten text.', 'warning');
-        setTimeout(() => { slideCard._overflowToastShown = false; }, 4000);
+        showToast('Slide is full — cannot type beyond slide boundaries.', 'warning');
+        setTimeout(() => { slideCard._overflowToastShown = false; }, 2500);
       }
     } else {
       slideCard.classList.remove('has-overflow');
       if (warningPill) warningPill.remove();
     }
+    return isOverflowing;
   }
 
   function autoFitSlideText(slideCard, notifyUser = true) {
@@ -3038,11 +3166,20 @@
     document.body.classList.toggle('slide-deck-mode', isPpt);
 
     if (!isPpt) {
+      document.body.classList.remove('ppt-standard-4-3');
       if (sidebar) sidebar.style.display = 'none';
       editor.classList.remove('is-pptx-deck');
       editor.querySelectorAll('.pptx-slide-wrapper').forEach(w => w.style.display = '');
       return;
     }
+
+    const deckIs43 = editor.dataset.slideRatio === '4:3' || !!editor.querySelector('[data-slide-ratio="4:3"]');
+    document.body.classList.toggle('ppt-standard-4-3', deckIs43);
+    const szLabel = $('#pptSlideSizeLabel');
+    if (szLabel) szLabel.textContent = deckIs43 ? '4:3' : '16:9';
+    $$('#pptSlideSizePopover .spacing-opt-item[data-ppt-ratio]').forEach(el => {
+      el.classList.toggle('active', el.dataset.pptRatio === (deckIs43 ? '4:3' : '16:9'));
+    });
 
     if (sidebar) sidebar.style.display = 'flex';
     editor.classList.add('is-pptx-deck');
@@ -3129,6 +3266,14 @@
         `;
         thumbsContainer.appendChild(thumb);
       });
+      if (window.innerWidth <= 768) {
+        const activeThumb = thumbsContainer.querySelector('.pptx-thumbnail-item.active');
+        if (activeThumb) {
+          try {
+            activeThumb.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+          } catch (_) {}
+        }
+      }
     }
   }
 
@@ -3597,18 +3742,92 @@
 
         if (slideCard) {
           clearSlidePlaceholder(slideCard);
-          // Check slide boundary overflow and auto-fit without blocking user typing (Issue 1.a)
-          if (e.inputType && (e.inputType.startsWith('insert') || e.inputType === 'formatIndent')) {
-            if (slideCard.scrollHeight > (slideCard.clientHeight + 2)) {
-              autoFitSlideText(slideCard, false);
-              checkSlideOverflow(slideCard, false);
-            }
-          }
         }
       }
     });
 
+    const getSlideEditBoxes = card => Array.from(card.querySelectorAll(
+      '.slide-nested-card, .slide-freeform-rect, .slide-content-box, .slide-title-box, .pptx-slide-title, .pptx-slide-body'
+    ));
+
+    const captureSlideFitState = (card, targetNode) => {
+      if (!card || isSlideOverflowing(card)) return;
+      const elNode = targetNode && targetNode.nodeType === Node.TEXT_NODE ? targetNode.parentElement : targetNode;
+      const boxes = getSlideEditBoxes(card);
+      const editBox = elNode?.closest?.('.slide-nested-card, .slide-freeform-rect, .slide-content-box, .slide-title-box, .pptx-slide-title, .pptx-slide-body') || card;
+      const boxIndex = editBox === card ? -1 : boxes.indexOf(editBox);
+      let caretOffset = 0;
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount && editBox.contains(sel.getRangeAt(0).startContainer)) {
+        try {
+          const pre = document.createRange();
+          pre.selectNodeContents(editBox);
+          pre.setEnd(sel.getRangeAt(0).startContainer, sel.getRangeAt(0).startOffset);
+          caretOffset = pre.toString().length;
+        } catch (_) {}
+      }
+      card._lastFitState = { boxIndex, html: editBox.innerHTML, caretOffset };
+    };
+
+    const restoreSlideFitState = card => {
+      const snap = card?._lastFitState;
+      if (!snap) return false;
+      const boxes = getSlideEditBoxes(card);
+      const editBox = snap.boxIndex === -1 ? card : boxes[snap.boxIndex];
+      if (!editBox) return false;
+      editBox.innerHTML = snap.html;
+      try {
+        const walker = document.createTreeWalker(editBox, NodeFilter.SHOW_TEXT, null);
+        let remaining = snap.caretOffset;
+        let last = null;
+        let tn;
+        while ((tn = walker.nextNode())) {
+          last = tn;
+          if (remaining <= tn.textContent.length) {
+            const r = document.createRange();
+            r.setStart(tn, remaining);
+            r.collapse(true);
+            const s = window.getSelection();
+            s?.removeAllRanges();
+            s?.addRange(r);
+            return true;
+          }
+          remaining -= tn.textContent.length;
+        }
+        const r = document.createRange();
+        if (last) r.setStart(last, last.textContent.length);
+        else r.selectNodeContents(editBox);
+        r.collapse(false);
+        const s = window.getSelection();
+        s?.removeAllRanges();
+        s?.addRange(r);
+      } catch (_) {}
+      return true;
+    };
+
     editor.addEventListener('beforeinput', e => {
+      if (isPptxDocument()) {
+        const sel = window.getSelection();
+        const selNode = sel && sel.rangeCount ? sel.getRangeAt(0).startContainer : null;
+        const slideCard = e.target.closest?.('.pptx-slide-card') ||
+          (selNode?.nodeType === Node.TEXT_NODE ? selNode.parentElement : selNode)?.closest?.('.pptx-slide-card');
+        if (slideCard) {
+          const itype = e.inputType || '';
+          const isDeleteOrHistory = itype.startsWith('delete') || itype.startsWith('history');
+          if (!isDeleteOrHistory) {
+            const hasCollapsed = !sel || !sel.rangeCount || sel.isCollapsed;
+            if (isSlideOverflowing(slideCard) && hasCollapsed) {
+              e.preventDefault();
+              checkSlideOverflow(slideCard, true, true);
+              return;
+            }
+            captureSlideFitState(slideCard, selNode || e.target);
+          } else {
+            slideCard._lastFitState = null;
+          }
+        }
+      }
+
       if (e.data && (e.inputType === 'insertText' || e.inputType === 'insertReplacementText')) {
         const sel = window.getSelection();
         if (sel && sel.rangeCount) {
@@ -3676,6 +3895,16 @@
         const activeCard = slideCard || e.target.closest?.('.pptx-slide-card') || (window.getSelection()?.anchorNode?.parentElement?.closest('.pptx-slide-card'));
 
         if (isPpt || activeCard) {
+          if (activeCard && isSlideOverflowing(activeCard)) {
+            e.preventDefault();
+            e.stopPropagation();
+            checkSlideOverflow(activeCard, true, true);
+            return;
+          }
+          if (activeCard) {
+            captureSlideFitState(activeCard, window.getSelection()?.anchorNode || e.target);
+          }
+
           const sel = window.getSelection();
           let node = sel && sel.rangeCount ? sel.getRangeAt(0).commonAncestorContainer : null;
           if (node && node.nodeType === Node.TEXT_NODE) node = node.parentElement;
@@ -3683,8 +3912,10 @@
 
           if (insideLi) {
             setTimeout(() => {
-              if (activeCard && activeCard.scrollHeight > (activeCard.clientHeight + 2)) {
-                autoFitSlideText(activeCard, false);
+              if (activeCard && isSlideOverflowing(activeCard)) {
+                restoreSlideFitState(activeCard);
+                checkSlideOverflow(activeCard, true, true);
+              } else if (activeCard) {
                 checkSlideOverflow(activeCard, false);
               }
             }, 10);
@@ -3726,15 +3957,24 @@
             sel.addRange(newRange);
           }
 
-          window.DocFlow.Editor?.notifyChange?.();
-          if (activeCard) {
-            if (activeCard.scrollHeight > (activeCard.clientHeight + 2)) {
-              autoFitSlideText(activeCard, false);
-              checkSlideOverflow(activeCard, false);
-            }
+          if (activeCard && isSlideOverflowing(activeCard) && !manageCurrentSlideFit(activeCard)) {
+            restoreSlideFitState(activeCard);
+            checkSlideOverflow(activeCard, true, true);
+          } else {
+            window.DocFlow.Editor?.notifyChange?.();
+            if (activeCard) checkSlideOverflow(activeCard, false);
           }
           return;
         }
+      } else if (slideCard && e.key && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const sel = window.getSelection();
+        const isCollapsed = !sel || !sel.rangeCount || sel.isCollapsed;
+        if (isCollapsed && isSlideOverflowing(slideCard) && !manageCurrentSlideFit(slideCard)) {
+          e.preventDefault();
+          checkSlideOverflow(slideCard, true, true);
+          return;
+        }
+        captureSlideFitState(slideCard, sel?.anchorNode || e.target);
       }
     });
 
@@ -3748,11 +3988,20 @@
         }
         if (slideCard) {
           clearSlidePlaceholder(slideCard);
+          const sel = window.getSelection();
+          if (isSlideOverflowing(slideCard) && (!sel || !sel.rangeCount || sel.isCollapsed)) {
+            e.preventDefault();
+            checkSlideOverflow(slideCard, true, true);
+            return;
+          }
+          captureSlideFitState(slideCard, sel?.anchorNode || e.target);
           setTimeout(() => {
-            if (slideCard.scrollHeight > (slideCard.clientHeight + 2)) {
-              autoFitSlideText(slideCard, false);
+            if (isSlideOverflowing(slideCard) && !manageCurrentSlideFit(slideCard)) {
+              const reverted = restoreSlideFitState(slideCard);
+              checkSlideOverflow(slideCard, true, reverted);
+            } else {
+              checkSlideOverflow(slideCard, false);
             }
-            checkSlideOverflow(slideCard, true);
           }, 30);
         }
       }
@@ -3762,11 +4011,29 @@
       if (isPptxDocument()) {
         const slideCard = e.target.closest('.pptx-slide-card');
         if (slideCard) {
-          if (slideCard.scrollHeight > (slideCard.clientHeight + 2)) {
-            autoFitSlideText(slideCard, false);
+          const itype = e.inputType || '';
+          const isDeleteOrHistory = itype.startsWith('delete') || itype.startsWith('history');
+          if (!isDeleteOrHistory && isSlideOverflowing(slideCard) && !manageCurrentSlideFit(slideCard)) {
+            const reverted = restoreSlideFitState(slideCard);
+            checkSlideOverflow(slideCard, true, reverted);
+            if (reverted) window.DocFlow.Editor?.notifyChange?.();
+          } else {
+            checkSlideOverflow(slideCard, false);
           }
-          checkSlideOverflow(slideCard, true);
+          slideCard._lastFitState = null;
         }
+      }
+    });
+
+    editor.addEventListener('compositionend', e => {
+      if (isPptxDocument()) {
+        const slideCard = e.target.closest('.pptx-slide-card');
+        if (slideCard && isSlideOverflowing(slideCard) && !manageCurrentSlideFit(slideCard)) {
+          const reverted = restoreSlideFitState(slideCard);
+          checkSlideOverflow(slideCard, true, reverted);
+          if (reverted) window.DocFlow.Editor?.notifyChange?.();
+        }
+        if (slideCard) slideCard._lastFitState = null;
       }
     });
 
@@ -3863,6 +4130,71 @@
       document.addEventListener('mouseup', onMouseUp);
     });
 
+    // Collapsible mobile PowerPoint slide strip & keyboard-aware slide focus
+    const setPptSidebarCollapsed = collapsed => {
+      const sidebar = $('#pptxSlideSidebar');
+      const collapseBtn = $('#pptxSidebarCollapseBtn');
+      if (!sidebar) return;
+      const shouldCollapse = Boolean(collapsed) && window.innerWidth <= 768;
+      sidebar.classList.toggle('mobile-collapsed', shouldCollapse);
+      if (collapseBtn) {
+        collapseBtn.setAttribute('aria-expanded', String(!shouldCollapse));
+        collapseBtn.title = shouldCollapse ? 'Expand Slides' : 'Collapse Slides';
+        const icon = collapseBtn.querySelector('i');
+        if (icon) {
+          icon.className = shouldCollapse ? 'fas fa-chevron-down' : 'fas fa-chevron-up';
+        }
+      }
+    };
+
+    const pptSidebarCollapseBtn = $('#pptxSidebarCollapseBtn');
+    if (pptSidebarCollapseBtn) {
+      pptSidebarCollapseBtn.addEventListener('click', e => {
+        e.preventDefault();
+        e.stopPropagation();
+        const sidebar = $('#pptxSlideSidebar');
+        if (!sidebar) return;
+        setPptSidebarCollapsed(!sidebar.classList.contains('mobile-collapsed'));
+      });
+    }
+
+    const collapseSidebarForSlideEdit = target => {
+      if (!isPptxDocument() || window.innerWidth > 768) return;
+      if (!target || target.closest('.slide-quick-action-btn, .slide-plus-action-btn, .slide-plus-menu')) return;
+      if (target.closest('.pptx-slide-card, .slide-speaker-notes')) {
+        setPptSidebarCollapsed(true);
+      }
+    };
+
+    editor.addEventListener('focusin', e => {
+      collapseSidebarForSlideEdit(e.target);
+    });
+
+    editor.addEventListener('input', e => {
+      collapseSidebarForSlideEdit(e.target);
+    });
+
+    const handlePptxMobileViewport = () => {
+      if (!isPptxDocument()) return;
+      if (window.innerWidth > 768) {
+        setPptSidebarCollapsed(false);
+        return;
+      }
+      const activeEl = document.activeElement;
+      if (activeEl && activeEl.closest && activeEl.closest('#editor .pptx-slide-card')) {
+        setPptSidebarCollapsed(true);
+        requestAnimationFrame(() => {
+          try {
+            activeEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+          } catch (_) {}
+        });
+      }
+    };
+    window.addEventListener('resize', handlePptxMobileViewport);
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', handlePptxMobileViewport);
+    }
+
     // Add Slide button on PPT Sidebar (Issue 1: Shows dropdown safely on top of editor)
     const pptSidebarAddBtn = $('#pptxSidebarAddBtn');
     const pptSidebarAddPopover = $('#pptxSidebarAddPopover');
@@ -3899,6 +4231,7 @@
     editor.addEventListener('click', e => {
       const wrapper = e.target.closest('.pptx-slide-wrapper');
       if (wrapper && !e.target.closest('.slide-plus-action-btn, .slide-plus-menu')) {
+        collapseSidebarForSlideEdit(e.target);
         const allWrappers = Array.from(editor.querySelectorAll('.pptx-slide-wrapper'));
         const idx = allWrappers.indexOf(wrapper);
         if (idx !== -1 && idx !== currentActiveSlideIndex) {
@@ -5261,6 +5594,22 @@
   let currentPptAnimDuration = '1.0';
   let currentPptAutoAdvance = 0;
   let slideShowAutoPlayTimer = null;
+  let slideShowControlsTimer = null;
+
+  function hideSlideShowControls() {
+    const controls = $('#slideshowControls') || document.querySelector('#slideshowOverlay .slideshow-controls');
+    if (controls) controls.classList.add('controls-hidden');
+  }
+
+  function showSlideShowControls() {
+    const controls = $('#slideshowControls') || document.querySelector('#slideshowOverlay .slideshow-controls');
+    if (controls) controls.classList.remove('controls-hidden');
+    clearTimeout(slideShowControlsTimer);
+    const overlay = $('#slideshowOverlay');
+    if (overlay && overlay.classList.contains('show')) {
+      slideShowControlsTimer = setTimeout(hideSlideShowControls, 10000);
+    }
+  }
 
   function startSlideShow(fromCurrent = false) {
     if (!isPptxDocument()) {
@@ -5282,6 +5631,13 @@
       return;
     }
 
+    // Prevent mobile/desktop virtual keyboard from staying open or re-opening during Slide Show
+    if (document.activeElement && document.activeElement !== document.body && typeof document.activeElement.blur === 'function') {
+      try { document.activeElement.blur(); } catch (_) {}
+    }
+    try { window.getSelection()?.removeAllRanges(); } catch (_) {}
+    editor.inert = true;
+
     slideShowSlides = slideCards.map(c => {
       const wrap = c.closest('.pptx-slide-wrapper') || c;
       const trans = wrap.getAttribute('data-transition') || c.getAttribute('data-transition') || 'none';
@@ -5292,6 +5648,12 @@
       const clone = c.cloneNode(true);
       clone.querySelectorAll('.slide-placeholder-text, .slide-quick-action-bar, .slide-speaker-notes').forEach(el => el.remove());
       clone.querySelectorAll('[contenteditable]').forEach(el => el.removeAttribute('contenteditable'));
+      clone.querySelectorAll('[tabindex]').forEach(el => el.removeAttribute('tabindex'));
+      clone.querySelectorAll('input, textarea, select').forEach(el => {
+        el.setAttribute('disabled', 'disabled');
+        el.setAttribute('readonly', 'readonly');
+        el.setAttribute('tabindex', '-1');
+      });
       clone.removeAttribute('contenteditable');
 
       return {
@@ -5313,13 +5675,15 @@
     if (!overlay) return;
 
     overlay.classList.add('show');
+    try {
+      document.querySelectorAll('#toastContainer .toast:not(.toast-error)').forEach(t => t.remove());
+    } catch (_) {}
+    try { overlay.focus({ preventScroll: true }); } catch (_) {}
     showSlideShowIndex(startIdx);
+    showSlideShowControls();
 
     document.removeEventListener('keydown', handleSlideShowKey);
     document.addEventListener('keydown', handleSlideShowKey);
-
-    // Slideshow control buttons are initialized globally with debouncing (Issue 1.b)
-    showToast(`Slide Show started from ${fromCurrent ? 'current slide (' + (startIdx + 1) + ')' : 'beginning (Slide 1)'}. Press Esc to exit.`, 'info');
   }
 
   function showSlideShowIndex(idx) {
@@ -5416,6 +5780,11 @@
 
   function exitSlideShow() {
     clearTimeout(slideShowAutoPlayTimer);
+    clearTimeout(slideShowControlsTimer);
+    const controls = $('#slideshowControls') || document.querySelector('#slideshowOverlay .slideshow-controls');
+    if (controls) controls.classList.remove('controls-hidden');
+    const editor = $('#editor');
+    if (editor) editor.inert = false;
     const overlay = $('#slideshowOverlay');
     if (overlay) overlay.classList.remove('show');
     const content = $('#slideshowContent');
@@ -5442,9 +5811,11 @@
     if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') {
       e.preventDefault();
       showSlideShowIndex(currentSlideShowIdx + 1);
+      showSlideShowControls();
     } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
       e.preventDefault();
       showSlideShowIndex(currentSlideShowIdx - 1);
+      showSlideShowControls();
     } else if (e.key === 'Escape') {
       e.preventDefault();
       exitSlideShow();
@@ -5453,6 +5824,16 @@
 
   // Layout Tools (Issue 5: Page Orientation, Page Borders, Print Area)
   function togglePageOrientation() {
+    if (document.body.classList.contains('docx-mode') && window.DocEditor?.config && window.DocEditor?.setPaperSize) {
+      const cfg = window.DocEditor.config;
+      const w = cfg.pageH;
+      const h = cfg.pageW;
+      const isLandscape = w > h;
+      window.DocEditor.setPaperSize(w, h, false);
+      $('#layoutOrientationBtn')?.classList.toggle('active', isLandscape);
+      showToast(isLandscape ? 'Page Orientation: Landscape' : 'Page Orientation: Portrait', 'info');
+      return;
+    }
     const page = $('.editor-page');
     if (!page) return;
     const isLandscape = page.classList.toggle('landscape-page');
@@ -7412,6 +7793,12 @@
     }
 
     function applyPageSize(size, save = true) {
+      if (applyDocxPaperSize(size) && size === 'full') {
+        showToast('Paper Size: Full Page (Edge-to-edge)', 'info');
+        if (save) updateLayoutSetting('size', 'full');
+        return;
+      }
+
       const page = $('.editor-page');
       if (!page) return;
       const wrap = $('#editorWrap');
@@ -7550,6 +7937,12 @@
     $('#customPageSizeApply')?.addEventListener('click', () => {
       const w = parseInt($('#customPageWidth')?.value, 10) || 816;
       const h = parseInt($('#customPageHeight')?.value, 10) || 1056;
+      if (applyDocxPaperSize({ width: w, height: h })) {
+        updateLayoutSetting('size', { width: w, height: h });
+        showToast(`Custom Page Size applied: ${Math.round(w * 25.4 / 96 * 10) / 10} × ${Math.round(h * 25.4 / 96 * 10) / 10} mm`, 'success');
+        closeModal('#customPageSizeModal');
+        return;
+      }
       const page = $('.editor-page');
       if (page) {
         page.style.maxWidth = `${w}px`;
@@ -7784,6 +8177,7 @@
         !e.target.closest('#pageBorderDropdownWrap') &&
         !e.target.closest('#pptNewSlideDropdownWrap') &&
         !e.target.closest('#pptLayoutDropdownWrap') &&
+        !e.target.closest('#pptSlideSizeDropdownWrap') &&
         !e.target.closest('#pptBgImageDropdownWrap') &&
         !e.target.closest('#pptTransitionDropdownWrap') &&
         !e.target.closest('#pptAnimationDropdownWrap') &&
@@ -7806,6 +8200,7 @@
         $('#zoomPresetsPopover')?.classList.remove('show');
         $('#pptNewSlidePopover')?.classList.remove('show');
         $('#pptLayoutPopover')?.classList.remove('show');
+        $('#pptSlideSizePopover')?.classList.remove('show');
         $('#pptBgImagePopover')?.classList.remove('show');
         $('#pptTransitionPopover')?.classList.remove('show');
         $('#pptAnimationPopover')?.classList.remove('show');
@@ -7899,20 +8294,32 @@
     // Layout Ribbon Controls (Header & Footer Modal & Handlers - Item 3)
     function openHeaderFooterModal() {
       const editor = $('#editor');
-      if (!editor || window.DocFlow.currentMode !== 'edit') {
+      if ((!editor && !document.body.classList.contains('docx-mode')) || window.DocFlow.currentMode !== 'edit') {
         showToast('Open a document in edit mode to configure header and footer', 'warning');
         return;
       }
-      const activeTab = window.DocFlow.UI?.Tabs?.get(window.DocFlow.UI.Tabs.activeId);
-      const docTitle = activeTab?.name || 'Document Header';
-
-      const existingHeader = editor.querySelector('.doc-header-area, .df-page-header');
-      const existingFooter = editor.querySelector('.doc-footer-area, .df-page-footer');
 
       const headerInput = $('#hfHeaderText');
       const footerInput = $('#hfFooterText');
       const headerCheck = $('#hfEnableHeaderCheck');
       const footerCheck = $('#hfEnableFooterCheck');
+
+      if (document.body.classList.contains('docx-mode') && window.DocEditor) {
+        const hSource = document.querySelector('#wordpageApp .page-header .hf-area');
+        const fSource = document.querySelector('#wordpageApp .page-footer .hf-area');
+        if (headerInput) headerInput.value = hSource ? hSource.textContent.trim() : '';
+        if (footerInput) footerInput.value = fSource ? fSource.textContent.trim() : '';
+        if (headerCheck) headerCheck.checked = true;
+        if (footerCheck) footerCheck.checked = true;
+        window.DocFlow.UI?.openModal?.('#headerFooterModal');
+        return;
+      }
+
+      const activeTab = window.DocFlow.UI?.Tabs?.get(window.DocFlow.UI.Tabs.activeId);
+      const docTitle = activeTab?.name || 'Document Header';
+
+      const existingHeader = editor.querySelector('.doc-header-area, .df-page-header');
+      const existingFooter = editor.querySelector('.doc-footer-area, .df-page-footer');
 
       if (headerInput) {
         headerInput.value = existingHeader ? (existingHeader.querySelector('.doc-header-editable')?.textContent || '').trim() : '';
@@ -8027,31 +8434,31 @@
     }, true);
 
     function applyHeaderFooterAction() {
-      if (document.body.classList.contains('docx-mode') && window.DocxEditor) {
+      if (document.body.classList.contains('docx-mode') && window.DocEditor) {
         const wantHeader = $('#hfEnableHeaderCheck')?.checked;
         const wantFooter = $('#hfEnableFooterCheck')?.checked;
         const headerText = ($('#hfHeaderText')?.value || '').trim();
         const footerText = ($('#hfFooterText')?.value || '').trim();
 
         if (wantHeader) {
-          window.DocxEditor.setHeader(true);
-          const hSource = document.querySelector('.docx-workspace .page-header .hf-area');
+          const hSource = document.querySelector('#wordpageApp .page-header .hf-area');
           if (hSource && headerText) {
             hSource.innerHTML = headerText;
             hSource.classList.remove('empty-hf');
           }
+          window.DocEditor.setHeader(true);
         } else {
-          window.DocxEditor.setHeader(false);
+          window.DocEditor.setHeader(false);
         }
         if (wantFooter) {
-          window.DocxEditor.setFooter(true);
-          const fSource = document.querySelector('.docx-workspace .page-footer .hf-area');
+          const fSource = document.querySelector('#wordpageApp .page-footer .hf-area');
           if (fSource && footerText) {
             fSource.innerHTML = footerText;
             fSource.classList.remove('empty-hf');
           }
+          window.DocEditor.setFooter(true);
         } else {
-          window.DocxEditor.setFooter(false);
+          window.DocEditor.setFooter(false);
         }
         window.DocFlow.UI?.closeModal?.('#headerFooterModal');
         showToast('Header & Footer applied', 'success');
@@ -8181,8 +8588,27 @@
       if ($('#hfEnableFooterCheck')) $('#hfEnableFooterCheck').checked = true;
     });
 
+    function removeDocxHeaderFooter(removeH, removeF) {
+      if (!document.body.classList.contains('docx-mode') || !window.DocEditor) return false;
+      if (removeH) {
+        const hSource = document.querySelector('#wordpageApp .page-header .hf-area');
+        if (hSource) { hSource.innerHTML = ''; hSource.classList.add('empty-hf'); }
+        window.DocEditor.setHeader(false);
+      }
+      if (removeF) {
+        const fSource = document.querySelector('#wordpageApp .page-footer .hf-area');
+        if (fSource) { fSource.innerHTML = ''; fSource.classList.add('empty-hf'); }
+        window.DocEditor.setFooter(false);
+      }
+      return true;
+    }
+
     $('#hfMenuRemoveHeaderBtn')?.addEventListener('click', () => {
       $('#layoutHeaderFooterPopover')?.classList.remove('show');
+      if (removeDocxHeaderFooter(true, false)) {
+        showToast('Header removed', 'info');
+        return;
+      }
       const ed = $('#editor');
       if (!ed) return;
       window.DocFlow.Editor?.saveSnapshot?.(true);
@@ -8194,6 +8620,10 @@
 
     $('#hfMenuRemoveFooterBtn')?.addEventListener('click', () => {
       $('#layoutHeaderFooterPopover')?.classList.remove('show');
+      if (removeDocxHeaderFooter(false, true)) {
+        showToast('Footer removed', 'info');
+        return;
+      }
       const ed = $('#editor');
       if (!ed) return;
       window.DocFlow.Editor?.saveSnapshot?.(true);
@@ -8205,6 +8635,10 @@
 
     $('#hfMenuRemoveBothBtn')?.addEventListener('click', () => {
       $('#layoutHeaderFooterPopover')?.classList.remove('show');
+      if (removeDocxHeaderFooter(true, true)) {
+        showToast('Headers and footers removed', 'info');
+        return;
+      }
       const ed = $('#editor');
       if (!ed) return;
       window.DocFlow.Editor?.saveSnapshot?.(true);
@@ -8219,6 +8653,11 @@
     $('#headerFooterApplyBtn')?.addEventListener('click', applyHeaderFooterAction);
 
     $('#hfRemoveHeaderBtn')?.addEventListener('click', () => {
+      if (removeDocxHeaderFooter(true, false)) {
+        window.DocFlow.UI?.closeModal?.('#headerFooterModal');
+        showToast('Header removed', 'info');
+        return;
+      }
       const ed = $('#editor');
       if (!ed) return;
       window.DocFlow.Editor?.saveSnapshot?.(true);
@@ -8230,6 +8669,11 @@
     });
 
     $('#hfRemoveFooterBtn')?.addEventListener('click', () => {
+      if (removeDocxHeaderFooter(false, true)) {
+        window.DocFlow.UI?.closeModal?.('#headerFooterModal');
+        showToast('Footer removed', 'info');
+        return;
+      }
       const ed = $('#editor');
       if (!ed) return;
       window.DocFlow.Editor?.saveSnapshot?.(true);
@@ -8241,6 +8685,11 @@
     });
 
     $('#hfRemoveAllBtn')?.addEventListener('click', () => {
+      if (removeDocxHeaderFooter(true, true)) {
+        window.DocFlow.UI?.closeModal?.('#headerFooterModal');
+        showToast('Headers and footers removed', 'info');
+        return;
+      }
       const ed = $('#editor');
       if (!ed) return;
       window.DocFlow.Editor?.saveSnapshot?.(true);
@@ -8295,6 +8744,10 @@
       const wrap = $('#editorWrap');
       if (wrap && wrap.classList.contains('full-size-active')) {
         wrap.style.setProperty('background-color', color, 'important');
+      }
+      const wpApp = $('#wordpageApp');
+      if (wpApp && document.body.classList.contains('docx-mode')) {
+        wpApp.style.setProperty('--docx-page-bg', color);
       }
       const excelContainer = document.querySelector('.excel-spreadsheet-container');
       if (excelContainer) {
@@ -9112,6 +9565,24 @@
       } else {
         showToast('Select a presentation slide first', 'info');
       }
+    });
+
+    // Slide Size (16:9 Widescreen 13.333x7.5 in vs Standard 4:3 10x7.5 in)
+    $('#pptSlideSizeBtn')?.addEventListener('click', e => {
+      e.stopPropagation();
+      const pop = $('#pptSlideSizePopover');
+      const btn = $('#pptSlideSizeBtn');
+      if (pop?.classList.contains('show')) pop.classList.remove('show');
+      else if (pop && btn) window.DocFlow.UI.positionPopover(btn, pop);
+    });
+    $$('#pptSlideSizePopover .spacing-opt-item[data-ppt-ratio]').forEach(item => {
+      item.addEventListener('click', e => {
+        e.stopPropagation();
+        const ratio = item.dataset.pptRatio === '4:3' ? '4:3' : '16:9';
+        applyPptSlideSize(ratio, true);
+        $('#pptSlideSizePopover')?.classList.remove('show');
+        window.DocFlow.Editor?.notifyChange?.();
+      });
     });
 
     // Speaker Notes Toggle
@@ -10192,19 +10663,33 @@
     // Presentation Slide Show Preview (Issue 1.b: advances exactly 1 slide per click)
     let isAdvancingSlideShow = false;
     $('#viewPresentationPreviewBtn')?.addEventListener('click', startSlideShow);
-    $('#slideshowPrevBtn')?.addEventListener('click', () => {
+    $('#slideshowPrevBtn')?.addEventListener('click', e => {
+      e.stopPropagation();
+      showSlideShowControls();
       if (isAdvancingSlideShow) return;
       isAdvancingSlideShow = true;
       showSlideShowIndex(currentSlideShowIdx - 1);
       setTimeout(() => { isAdvancingSlideShow = false; }, 220);
     });
-    $('#slideshowNextBtn')?.addEventListener('click', () => {
+    $('#slideshowNextBtn')?.addEventListener('click', e => {
+      e.stopPropagation();
+      showSlideShowControls();
       if (isAdvancingSlideShow) return;
       isAdvancingSlideShow = true;
       showSlideShowIndex(currentSlideShowIdx + 1);
       setTimeout(() => { isAdvancingSlideShow = false; }, 220);
     });
-    $('#slideshowExitBtn')?.addEventListener('click', exitSlideShow);
+    $('#slideshowExitBtn')?.addEventListener('click', e => {
+      e.stopPropagation();
+      exitSlideShow();
+    });
+    $('#slideshowOverlay')?.addEventListener('click', e => {
+      if (e.target.closest('.slideshow-controls')) return;
+      if (document.activeElement && document.activeElement !== $('#slideshowOverlay') && typeof document.activeElement.blur === 'function') {
+        try { document.activeElement.blur(); } catch (_) {}
+      }
+      showSlideShowControls();
+    });
 
     // Reading Mode (Distraction-Free Reading - Document Editing Disabled: Item 4)
     function disableEditingInReadMode() {
