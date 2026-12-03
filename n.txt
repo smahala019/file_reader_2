@@ -1,0 +1,11 @@
+1.In a PowerPoint document, when the user presses Ctrl + A, all content on the slide should be selected. After pressing Backspace or Delete, all selected content should be removed while the slide itself remains intact. However, when the user presses Ctrl + A or Backspace again after deleting all the content, the slide card is also getting deleted. This is incorrect behavior. Please fix this issue so that the slide card is never deleted when using these keyboard shortcuts, even when the slide is completely empty.
+
+2.When the user clicks the Print option in a PowerPoint document, display a container asking whether they want to print the Current Slide or All Slides. Based on their selection, print only the current slide or all slides. Ensure that only the slide cards are included in the print output, excluding the editor interface, toolbar, sidebar, and other UI elements. Preserve all existing formatting, including images, boxes, shapes, text, charts, backgrounds, colors, and other elements, without changing their original appearance or layout. Implement this functionality without affecting existing printing rules or breaking the print functionality of other document types.
+
+
+
+**Important instruction for ai model **
+Do not merge or remove the functionality of any other documents if they are working properly
+Do not change any other keyboard functionality for any document unless I specifically ask you  to do so.
+Do not break the functionality of Ctrl+A (Select All) in any document, especially Excel
+Do not upload or restore any files from Git. Use Git repositories only as references, without modifying or transferring any files. 

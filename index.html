@@ -190,7 +190,7 @@
   #wordpageApp .doc-flow:focus { outline: none; }
 
   #wordpageApp .doc-flow p {
-    margin: 0 0 8pt 0;
+    margin: 0 0 6.8pt 0;
     padding: 0;
     min-height: 1.15em;
     orphans: 2;
@@ -255,7 +255,7 @@
     #wordpageApp .page {
       width: 100%;
       max-width: 100%;
-      height: calc(702px * var(--page-scale-h, 1));
+      height: calc(718px * var(--page-scale-h, 1));
       border-radius: 4px;
     }
     #wordpageApp.docx-full-size .page {
@@ -266,9 +266,11 @@
       font-size: 12.5px !important;
       line-height: 1.32 !important;
     }
-    #wordpageApp .doc-flow p {
+    #wordpageApp .doc-flow p,
+    #wordpageApp .doc-flow div:not(.doc-page-break):not(.doc-custom-note):not(.doc-interactive-note):not(.onenote-sticky-note):not(.doc-shape-container):not(.doc-chart-container) {
       margin: 0 0 0.5px 0 !important;
       min-height: 1.32em !important;
+      line-height: 1.32 !important;
     }
     #wordpageApp .doc-flow h1 { font-size: 18pt; margin: 6pt 0 4pt; }
     #wordpageApp .doc-flow h2 { font-size: 14.5pt; margin: 5pt 0 3pt; }
@@ -2357,8 +2359,8 @@
           </div>
         </div>
         <div class="ribbon-row">
-          <button class="fmt-btn with-text" id="layoutPageBreakBtn" title="Insert Page Break"><i
-              class="fas fa-file-invoice"></i> Page Break</button>
+          <!-- <button class="fmt-btn with-text" id="layoutPageBreakBtn" title="Insert Page Break"><i
+              class="fas fa-file-invoice"></i> Page Break</button> -->
           <div class="bullet-dropdown-wrap" id="layoutHeaderFooterDropdownWrap"
             style="position:relative;display:inline-block;">
             <button class="fmt-btn with-text word-only-tool" id="layoutHeaderFooterBtn"
@@ -4316,6 +4318,49 @@
     </div>
   </div>
 
+  <!-- PowerPoint Print Scope Selection Modal -->
+  <div class="modal-overlay" id="pptxPrintModal" role="dialog" aria-modal="true" aria-label="Print PowerPoint Presentation">
+    <div class="modal" style="width:440px;max-width:92vw;">
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px;">
+        <div
+          style="width:36px;height:36px;border-radius:8px;background:rgba(234,88,12,0.15);display:flex;align-items:center;justify-content:center;color:#ea580c;font-size:18px;">
+          <i class="fas fa-print"></i>
+        </div>
+        <div>
+          <h3 style="margin:0;font-size:16px;">Print Presentation</h3>
+          <p style="margin:2px 0 0;font-size:12px;color:var(--text-muted);">Choose which slides to print:</p>
+        </div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:10px;margin:14px 0 18px;">
+        <label
+          style="display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border:1.5px solid var(--border);border-radius:8px;cursor:pointer;background:var(--bg-secondary);"
+          id="pptxPrintScopeCurrentLabel">
+          <input type="radio" name="pptxPrintScope" id="pptxPrintScopeCurrent" value="current"
+            style="margin-top:3px;accent-color:#ea580c;">
+          <div>
+            <div style="font-size:13px;font-weight:600;color:var(--text-primary);">Current Slide</div>
+            <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;" id="pptxPrintCurrentDesc">Prints only the currently active slide card.</div>
+          </div>
+        </label>
+        <label
+          style="display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border:1.5px solid var(--border);border-radius:8px;cursor:pointer;background:var(--bg-secondary);"
+          id="pptxPrintScopeAllLabel">
+          <input type="radio" name="pptxPrintScope" id="pptxPrintScopeAll" value="all" checked
+            style="margin-top:3px;accent-color:#ea580c;">
+          <div>
+            <div style="font-size:13px;font-weight:600;color:var(--text-primary);">All Slides</div>
+            <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;" id="pptxPrintAllDesc">Prints all slide cards in the presentation (one slide per page).</div>
+          </div>
+        </label>
+      </div>
+      <div class="modal-actions" style="display:flex;justify-content:flex-end;gap:8px;">
+        <button class="modal-btn" id="pptxPrintCancelBtn" type="button">Cancel</button>
+        <button class="modal-btn primary" id="pptxPrintConfirmBtn" type="button"
+          style="background:#ea580c;color:#fff;"><i class="fas fa-print"></i> Print</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Clear Formatting Confirmation Warning Container Modal -->
   <div class="modal-overlay" id="clearFormatModal">
     <div class="modal warning-modal-container" style="width:460px;max-width:92vw;" role="dialog" aria-modal="true"
@@ -6000,6 +6045,12 @@
     return document.body.classList.contains('docx-mode');
   }
 
+  function isReadOnlyDocx(){
+    if (document.body.classList.contains('reading-mode')) return true;
+    const wp = document.getElementById('wordpageApp');
+    return !!(wp && wp.classList.contains('doc-locked-readonly'));
+  }
+
   function notifyDocFlow(){
     if (isDocxMode() && window.DocFlow){
       if (window.DocFlow.setModified) window.DocFlow.setModified(true);
@@ -6020,7 +6071,7 @@
     defaultFont: 'Calibri',
     defaultFontSize: 11,
     defaultLineHeight: '1.15',
-    defaultParaSpacing: '8pt',
+    defaultParaSpacing: '6.8pt',
     showHeader: false,
     showFooter: false,
   };
@@ -6431,7 +6482,12 @@
     const sel = window.getSelection();
     if (!sel.rangeCount) return;
     const range = sel.getRangeAt(0);
-    const rect = range.getBoundingClientRect();
+    let rect = range.getBoundingClientRect();
+    if (!rect || (rect.width === 0 && rect.height === 0 && rect.top === 0 && rect.bottom === 0)){
+      const fallbackEl = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+      if (fallbackEl && fallbackEl.getBoundingClientRect) rect = fallbackEl.getBoundingClientRect();
+    }
+    if (!rect || (rect.width === 0 && rect.height === 0 && rect.top === 0 && rect.bottom === 0)) return;
     const ws = document.getElementById('workspace');
     if (!ws) return;
     const wsRect = ws.getBoundingClientRect();
@@ -6939,7 +6995,7 @@
       p.innerHTML = '<br>';
       flow.appendChild(p);
     }
-    flow.focus();
+    try { flow.focus({ preventScroll: true }); } catch(_) { flow.focus(); }
     const range = document.createRange();
     range.selectNodeContents(flow);
     range.collapse(false);
@@ -6954,7 +7010,7 @@
       p.innerHTML = '<br>';
       flow.appendChild(p);
     }
-    flow.focus();
+    try { flow.focus({ preventScroll: true }); } catch(_) { flow.focus(); }
     const range = document.createRange();
     range.setStart(flow.firstChild, 0);
     range.collapse(true);
@@ -7052,6 +7108,7 @@
   }
 
   function onDocInput(e){
+    if (isReadOnlyDocx()) return;
     const target = e.target;
     if (target.classList && target.classList.contains('hf-area')){
       syncHeaderFooter();
@@ -7080,6 +7137,10 @@
   }
 
   function onDocBeforeInput(e){
+    if (isReadOnlyDocx()){
+      e.preventDefault();
+      return;
+    }
     const flow = e.target?.closest ? e.target.closest('.doc-flow') : null;
     if (!flow || !isDocxMode()) return;
     if (e.inputType === 'deleteContentBackward'){
@@ -7090,6 +7151,14 @@
   }
 
   function onDocKeydown(e){
+    if (isReadOnlyDocx()){
+      const k = (e.key || '').toLowerCase();
+      const allowNavOrCopy = (e.ctrlKey || e.metaKey)
+        ? (k === 'c' || k === 'a' || k === 'f')
+        : (k.startsWith('Arrow') || ['home', 'end', 'pageup', 'pagedown', 'escape', 'shift', 'control', 'alt', 'meta'].includes(k));
+      if (!allowNavOrCopy) e.preventDefault();
+      return;
+    }
     const target = e.target;
     if (target.classList && target.classList.contains('hf-area')){
       if (e.key === 'Enter' && !e.shiftKey){
@@ -7135,6 +7204,10 @@
   }
 
   function onDocPaste(e){
+    if (isReadOnlyDocx()){
+      e.preventDefault();
+      return;
+    }
     const target = e.target;
     if (target.classList && target.classList.contains('hf-area')){
       return;
@@ -7226,7 +7299,7 @@
         docFlowEl = flow;
         docBodyEl = flow.parentElement;
       }
-      ensureFlowHasBlock(flow, idx);
+      if (!isReadOnlyDocx()) ensureFlowHasBlock(flow, idx);
       updateEmptyState(flow);
       updateCaretInfo();
     }
@@ -7235,6 +7308,7 @@
   function onDocClick(e){
     const target = e.target;
     if (target.classList && target.classList.contains('hf-area')){
+      if (isReadOnlyDocx()) return;
       if (target.dataset.pageIndex !== '0'){
         e.preventDefault();
         const region = target.dataset.region;
@@ -7258,10 +7332,9 @@
         docFlowEl = flow;
         docBodyEl = flow.parentElement;
       }
+      if (isReadOnlyDocx()) return;
       ensureFlowHasBlock(flow, idx);
-      if (!target.closest?.('.doc-flow')){
-        focusFlowEnd(flow);
-      } else if (isFlowEmpty(flow)){
+      if (e.detail < 2 && isFlowEmpty(flow) && !target.closest?.('p, h1, h2, h3, h4, li, div:not(.doc-flow)')){
         const sel = window.getSelection();
         if (!sel || !sel.rangeCount || !flow.contains(sel.anchorNode)){
           focusFlowStart(flow);
@@ -7554,6 +7627,11 @@
       CONFIG.fullSize = false;
       CONFIG.showHeader = false;
       CONFIG.showFooter = false;
+      const wpEl = document.getElementById('wordpageApp');
+      if (wpEl) {
+        wpEl.classList.remove('has-custom-margins');
+        ['--docx-margin-top','--docx-margin-bottom','--docx-margin-left','--docx-margin-right'].forEach(k => wpEl.style.removeProperty(k));
+      }
       applyConfigToCSS();
     }
 
@@ -7605,7 +7683,7 @@
       updateStatus();
       undoStack.push(captureDocState());
       if (docFlowEl){
-        try { docFlowEl.focus(); } catch(_){}
+        try { docFlowEl.focus({ preventScroll: true }); } catch(_){ try { docFlowEl.focus(); } catch(__){} }
       }
     });
   }
@@ -7640,12 +7718,196 @@
     repaginate: schedulePaginate,
     loadContent: loadContent,
     getContentHtml: getContentHtml,
+    getPlainText: ()=>{
+      const blocks = collectAllBlocks();
+      return blocks.map(b => b.innerText || b.textContent || '').join('\n');
+    },
+    getAllBlocks: ()=> collectAllBlocks(),
     getSettings: getSettings,
     undo: doUndo,
     redo: doRedo,
-    focus: ()=>{ if (docFlowEl) try { docFlowEl.focus(); } catch(_){} },
-    getActiveFlow: ()=> docFlowEl || (pageEls[0] && pageEls[0].querySelector('.doc-flow')),
-    updateCounts: updateWordCount,
+    pushUndo: ()=>{ try { pushUndo(); } catch(_){} },
+    focus: ()=>{
+      if (isReadOnlyDocx()) return;
+      const sel = window.getSelection();
+      let flow = null;
+      if (sel && sel.rangeCount) {
+        const n = sel.getRangeAt(0).startContainer;
+        const el = n.nodeType === 1 ? n : n.parentElement;
+        flow = el && el.closest ? el.closest('#wordpageApp .doc-flow') : null;
+      }
+      flow = flow || docFlowEl || (pageEls[0] && pageEls[0].querySelector('.doc-flow'));
+      if (flow) {
+        try { flow.focus({ preventScroll: true }); } catch(_){ try { flow.focus(); } catch(__){} }
+        if (sel && (!sel.rangeCount || !flow.contains(sel.anchorNode))) {
+          try {
+            const target = flow.firstElementChild || flow;
+            const r = document.createRange();
+            r.selectNodeContents(target);
+            r.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(r);
+          } catch (_) {}
+        }
+      }
+    },
+    setActiveFlow: (flow)=>{
+      if (!flow) return;
+      const pg = flow.closest ? flow.closest('.page') : null;
+      const idx = pg ? pageEls.indexOf(pg) : 0;
+      if (idx >= 0){
+        activePageIndex = idx;
+        docFlowEl = flow;
+        docBodyEl = flow.parentElement;
+      }
+    },
+    getActiveFlow: ()=>{
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount) {
+        const n = sel.getRangeAt(0).startContainer;
+        const el = n.nodeType === 1 ? n : n.parentElement;
+        const f = el && el.closest ? el.closest('#wordpageApp .doc-flow') : null;
+        if (f && f.isConnected) return f;
+      }
+      return (docFlowEl && docFlowEl.isConnected ? docFlowEl : null) || (pageEls[0] && pageEls[0].querySelector('.doc-flow'));
+    },
+    getAllFlows: ()=> pageEls.map(p => p.querySelector('.doc-flow')).filter(Boolean),
+    getPages: ()=> pageEls.slice(),
+    getWorkspace: ()=> document.getElementById('workspace'),
+    getWorkspaceInner: ()=> document.getElementById('workspaceInner'),
+    getApp: ()=> document.getElementById('wordpageApp'),
+    setReadOnly: (locked)=>{
+      const wp = document.getElementById('wordpageApp');
+      const ro = !!locked;
+      if (wp) wp.classList.toggle('doc-locked-readonly', ro);
+      pageEls.forEach((p, idx) => {
+        p.querySelectorAll('.doc-flow').forEach(el => {
+          el.contentEditable = ro ? 'false' : 'true';
+        });
+        if (ro) {
+          p.querySelectorAll('.hf-area').forEach(el => { el.contentEditable = 'false'; });
+        } else if (idx === 0) {
+          applyHeaderFooterVisibility();
+        }
+      });
+    },
+    setMarginsPx: (opts)=>{
+      const wp = document.getElementById('wordpageApp');
+      if (!wp) return;
+      if (!opts) {
+        wp.classList.remove('has-custom-margins');
+        ['--docx-margin-top','--docx-margin-bottom','--docx-margin-left','--docx-margin-right'].forEach(k => wp.style.removeProperty(k));
+        schedulePaginate(true);
+        return;
+      }
+      wp.classList.add('has-custom-margins');
+      if (opts.top != null) wp.style.setProperty('--docx-margin-top', Math.max(0, Number(opts.top) - 48) + 'px');
+      if (opts.bottom != null) wp.style.setProperty('--docx-margin-bottom', Math.max(0, Number(opts.bottom) - 42) + 'px');
+      if (opts.left != null) wp.style.setProperty('--docx-margin-left', Number(opts.left) + 'px');
+      if (opts.right != null) wp.style.setProperty('--docx-margin-right', Number(opts.right) + 'px');
+      schedulePaginate(true);
+    },
+    setLineSpacing: (val)=>{
+      pageEls.forEach(p => {
+        const flow = p.querySelector('.doc-flow');
+        if (flow) {
+          flow.style.lineHeight = val || '';
+          flow.querySelectorAll('p, li, div:not(.doc-page-break), blockquote, h1, h2, h3, h4').forEach(el => {
+            el.style.lineHeight = val || '';
+          });
+        }
+      });
+      schedulePaginate(true);
+    },
+    setParaSpacing: (spacing)=>{
+      const wp = document.getElementById('wordpageApp');
+      if (!wp) return;
+      wp.classList.remove('para-spacing-tight', 'para-spacing-relaxed', 'para-spacing-double');
+      if (spacing && spacing !== 'normal') wp.classList.add('para-spacing-' + spacing);
+      schedulePaginate(true);
+    },
+    setColumns: (cols, hasDivider)=>{
+      const wp = document.getElementById('wordpageApp');
+      if (!wp) return;
+      wp.classList.remove('doc-columns-1', 'doc-columns-2', 'doc-columns-3', 'doc-columns-divider');
+      if (cols === 2 || cols === 3) wp.classList.add('doc-columns-' + cols);
+      if (hasDivider && (cols === 2 || cols === 3)) wp.classList.add('doc-columns-divider');
+      schedulePaginate(true);
+    },
+    setPageBorder: (border)=>{
+      const wp = document.getElementById('wordpageApp');
+      if (!wp) return;
+      wp.classList.remove('page-border-box', 'page-border-shadow', 'page-border-double', 'page-border-custom');
+      wp.style.removeProperty('--docx-custom-border');
+      wp.style.removeProperty('--docx-custom-radius');
+      if (border === 'box' || border === 'shadow' || border === 'double') {
+        wp.classList.add('page-border-' + border);
+      } else if (border && typeof border === 'object') {
+        wp.classList.add('page-border-custom');
+        wp.style.setProperty('--docx-custom-border', `${border.width || '2px'} ${border.style || 'solid'} ${border.color || '#3b82f6'}`);
+        if (border.radius) wp.style.setProperty('--docx-custom-radius', border.radius);
+      }
+    },
+    setWatermark: (text, opts)=>{
+      const wp = document.getElementById('wordpageApp');
+      const applyToPages = (pages)=>{
+        pages.forEach(p => {
+          p.querySelectorAll('.doc-watermark-overlay').forEach(w => w.remove());
+          if (!text || text === 'none') return;
+          if (opts && typeof opts.buildHtml === 'function') {
+            const wrap = document.createElement('div');
+            wrap.className = 'doc-watermark-overlay doc-watermark-container';
+            wrap.contentEditable = 'false';
+            if (opts.pos) wrap.setAttribute('data-wm-pos', opts.pos);
+            wrap.innerHTML = opts.buildHtml();
+            p.insertBefore(wrap, p.firstChild);
+          } else {
+            const wm = document.createElement('div');
+            wm.className = 'doc-watermark-overlay';
+            wm.contentEditable = 'false';
+            wm.textContent = text;
+            p.insertBefore(wm, p.firstChild);
+          }
+        });
+      };
+      if (wp) {
+        wp._docxWatermarkCfg = (!text || text === 'none') ? null : { text, opts };
+        if (!wp._docxWatermarkObserver) {
+          const inner = document.getElementById('workspaceInner');
+          if (inner) {
+            wp._docxWatermarkObserver = new MutationObserver(()=>{
+              if (wp._docxWatermarkCfg) {
+                pageEls.forEach(pg => {
+                  if (!pg.querySelector('.doc-watermark-overlay')) applyToPages([pg]);
+                });
+              }
+            });
+            wp._docxWatermarkObserver.observe(inner, { childList: true });
+          }
+        }
+      }
+      applyToPages(pageEls);
+    },
+    setHyphenation: (isAuto)=>{
+      const wp = document.getElementById('wordpageApp');
+      if (wp) wp.classList.toggle('doc-hyphen-auto', !!isAuto);
+      schedulePaginate(true);
+    },
+    setTextDir: (isRtl)=>{
+      const wp = document.getElementById('wordpageApp');
+      if (wp) wp.classList.toggle('dir-rtl', !!isRtl);
+    },
+    setZoom: (pct)=>{
+      const inner = document.getElementById('workspaceInner');
+      if (!inner) return;
+      const scale = Math.max(50, Math.min(200, Number(pct) || 100)) / 100;
+      inner.style.transform = scale === 1 ? '' : `scale(${scale})`;
+      inner.style.transformOrigin = 'top center';
+    },
+    updateCounts: ()=>{
+      updateWordCount();
+      updateStatus();
+    },
     updateCaret: updateCaretInfo,
     isActive: isDocxMode
   };

@@ -147,6 +147,10 @@
 
   // Insert Image Element with Full Attributes & Listeners
   function insertImageIntoDocument(src, alt = '', widthPercent = null) {
+    if (document.body.classList.contains('reading-mode')) {
+      showToast('Editing is disabled in Read Mode', 'info');
+      return;
+    }
     const img = document.createElement('img');
     img.src = src;
     img.alt = alt || 'Document image';
@@ -347,56 +351,65 @@
     });
   }
 
+  function isDocxMode() {
+    return document.body.classList.contains('docx-mode') && !!(window.DocEditor && window.DocEditor.isActive && window.DocEditor.isActive());
+  }
+
+  function getImgDocContainer() {
+    if (isDocxMode()) {
+      return document.getElementById('workspace') || $('#editor');
+    }
+    return $('#editor');
+  }
+
+  function findDropBlockAtPoint(container, clientX, clientY) {
+    const el = document.elementFromPoint(clientX, clientY);
+    if (!el) return null;
+    if (isDocxMode()) {
+      return el.closest('#workspace .doc-flow > *') ||
+        el.closest('#workspace .doc-flow p, #workspace .doc-flow div, #workspace .doc-flow table, #workspace .doc-flow h1, #workspace .doc-flow h2, #workspace .doc-flow h3');
+    }
+    return el.closest('#editor > *') ||
+      el.closest('#editor p, #editor div, #editor table, #editor section, #editor h1, #editor h2, #editor h3');
+  }
+
   // ==========================================================================
   // Direct Drag-and-Drop Image onto Editor Page
   // ==========================================================================
-  function setupEditorDropZone() {
-    const editorWrap = $('#editorWrap');
-    const editor = $('#editor');
-    if (!editorWrap || !editor) return;
-
-    let overlay = document.querySelector('.editor-drop-overlay');
-    if (!overlay) {
-      overlay = document.createElement('div');
-      overlay.className = 'editor-drop-overlay';
-      overlay.innerHTML = '<i class="fas fa-image" style="font-size:24px;"></i><span>Drop image here to insert into document</span>';
-      editor.parentElement.appendChild(overlay);
-    }
-
+  function bindDropTarget(targetEl, overlay) {
+    if (!targetEl || targetEl._dfDropBound) return;
+    targetEl._dfDropBound = true;
     let dragCount = 0;
 
-    editorWrap.addEventListener('dragenter', e => {
+    targetEl.addEventListener('dragenter', e => {
       if (window.DocFlow.currentMode !== 'edit') return;
       const types = e.dataTransfer ? Array.from(e.dataTransfer.types || []) : [];
       if (!types.includes('Files')) return;
-
       dragCount++;
-      overlay.classList.add('active');
+      overlay?.classList.add('active');
     });
 
-    editorWrap.addEventListener('dragleave', e => {
+    targetEl.addEventListener('dragleave', () => {
       if (window.DocFlow.currentMode !== 'edit') return;
       dragCount--;
       if (dragCount <= 0) {
         dragCount = 0;
-        overlay.classList.remove('active');
+        overlay?.classList.remove('active');
       }
     });
 
-    editorWrap.addEventListener('dragover', e => {
+    targetEl.addEventListener('dragover', e => {
       if (window.DocFlow.currentMode !== 'edit') return;
       e.preventDefault();
     });
 
-    editorWrap.addEventListener('drop', async e => {
-      if (window.DocFlow.currentMode !== 'edit') return;
+    targetEl.addEventListener('drop', async e => {
+      if (window.DocFlow.currentMode !== 'edit' || document.body.classList.contains('reading-mode')) return;
       dragCount = 0;
-      overlay.classList.remove('active');
+      overlay?.classList.remove('active');
 
       if (!e.dataTransfer || !e.dataTransfer.files || !e.dataTransfer.files.length) return;
       const files = Array.from(e.dataTransfer.files);
-
-      // Check if dropped files are images
       const imageFiles = files.filter(isImageFile);
 
       if (imageFiles.length > 0) {
@@ -417,6 +430,24 @@
     });
   }
 
+  function setupEditorDropZone() {
+    const editorWrap = $('#editorWrap');
+    const editor = $('#editor');
+    if (!editorWrap || !editor) return;
+
+    let overlay = document.querySelector('.editor-drop-overlay');
+    if (!overlay) {
+      overlay = document.createElement('div');
+      overlay.className = 'editor-drop-overlay';
+      overlay.innerHTML = '<i class="fas fa-image" style="font-size:24px;"></i><span>Drop image here to insert into document</span>';
+      editor.parentElement.appendChild(overlay);
+    }
+
+    bindDropTarget(editorWrap, overlay);
+    const workspace = document.getElementById('workspace');
+    if (workspace) bindDropTarget(workspace, overlay);
+  }
+
   // ==========================================================================
   // Paste Images and Visual Elements from Clipboard (Ctrl+V)
   // ==========================================================================
@@ -428,8 +459,8 @@
     if (!editor || isClipboardPasteInitialized) return;
     isClipboardPasteInitialized = true;
 
-    editor.addEventListener('paste', async e => {
-      if (e.defaultPrevented || isPasting) return;
+    const handlePaste = async e => {
+      if (e.defaultPrevented || isPasting || document.body.classList.contains('reading-mode')) return;
 
       // In Excel mode, let the spreadsheet container handle cell tabular paste
       if (document.body.dataset.mode === 'excel' && (e.target.closest('.excel-grid-table') || e.target.closest('.excel-spreadsheet-container'))) {
@@ -521,7 +552,11 @@
         }, 40);
         return;
       }
-    });
+    };
+
+    editor.addEventListener('paste', handlePaste);
+    const workspace = document.getElementById('workspace');
+    if (workspace) workspace.addEventListener('paste', handlePaste);
   }
 
   // ==========================================================================
@@ -595,6 +630,7 @@
   }
 
   function selectImage(img) {
+    if (document.body.classList.contains('reading-mode')) return;
     deselectImage();
     selectedImage = img;
     img.classList.add('df-selected-img');
@@ -734,7 +770,7 @@
       moveHandle.style.left = (clientX - 13) + 'px';
       moveHandle.style.top = (clientY - 13) + 'px';
 
-      const editor = $('#editor');
+      const editor = getImgDocContainer();
       if (!editor) return;
 
       let range = null;
@@ -759,8 +795,7 @@
           range.insertNode(ghostIndicator);
         } catch (err) { }
       } else {
-        const el = document.elementFromPoint(clientX, clientY);
-        const block = el ? (el.closest('#editor > *') || el.closest('#editor p, #editor div, #editor table, #editor section, #editor h1, #editor h2, #editor h3')) : null;
+        const block = findDropBlockAtPoint(editor, clientX, clientY);
         if (block && editor.contains(block) && block !== ghostIndicator && block !== img) {
           const r = block.getBoundingClientRect();
           if (clientY > r.top + r.height / 2) {
@@ -822,18 +857,19 @@
         }
       }
 
-      const editor = $('#editor');
+      const editor = getImgDocContainer();
       if (ghostIndicator && ghostIndicator.parentNode) {
         ghostIndicator.parentNode.insertBefore(img, ghostIndicator);
         ghostIndicator.remove();
         ghostIndicator = null;
+        if (isDocxMode()) window.DocEditor?.repaginate?.();
         showToast(img.tagName === 'IMG' ? 'Image repositioned' : (img.classList.contains('doc-chart-container') ? 'Chart repositioned' : 'Element repositioned'), 'success');
       } else {
         if (clientX && clientY && editor) {
-          const el = document.elementFromPoint(clientX, clientY);
-          const block = el ? (el.closest('#editor > *') || el.closest('#editor p, #editor div, #editor table, #editor section, #editor h1, #editor h2, #editor h3')) : null;
+          const block = findDropBlockAtPoint(editor, clientX, clientY);
           if (block && editor.contains(block) && block !== img) {
             block.insertAdjacentElement('afterend', img);
+            if (isDocxMode()) window.DocEditor?.repaginate?.();
             showToast(img.tagName === 'IMG' ? 'Image repositioned' : (img.classList.contains('doc-chart-container') ? 'Chart repositioned' : 'Element repositioned'), 'success');
           }
         }
@@ -1355,33 +1391,27 @@
   let isDocListenersInitialized = false;
 
   function refreshElementListeners() {
-    const editor = $('#editor');
-    if (!editor) return;
-    editor.querySelectorAll('img').forEach(attachImageListeners);
-    editor.querySelectorAll('.doc-shape-container, .doc-chart-container').forEach(attachShapeListeners);
-    editor.querySelectorAll('hr, .doc-custom-line, .doc-custom-note, .doc-interactive-note, .onenote-sticky-note, .excel-floating-note, .doc-note-card').forEach(attachLineListeners);
+    const roots = [$('#editor'), document.getElementById('workspace')].filter(Boolean);
+    roots.forEach(root => {
+      root.querySelectorAll('img').forEach(attachImageListeners);
+      root.querySelectorAll('.doc-shape-container, .doc-chart-container').forEach(attachShapeListeners);
+      root.querySelectorAll('hr, .doc-custom-line, .doc-custom-note, .doc-interactive-note, .onenote-sticky-note, .excel-floating-note, .doc-note-card').forEach(attachLineListeners);
+    });
   }
 
-  function setupDocumentImageListeners() {
-    const editor = $('#editor');
-    if (!editor) return;
-    if (isDocListenersInitialized) {
-      refreshElementListeners();
-      return;
-    }
-    isDocListenersInitialized = true;
+  function bindDropAndObserve(targetRoot) {
+    if (!targetRoot || targetRoot._dfImgObserved) return;
+    targetRoot._dfImgObserved = true;
+    targetRoot.querySelectorAll('img').forEach(attachImageListeners);
 
-    editor.querySelectorAll('img').forEach(attachImageListeners);
-
-    // Reposition moving image on drop
-    editor.addEventListener('dragover', e => {
+    targetRoot.addEventListener('dragover', e => {
       if (window._movingImg) {
         e.preventDefault();
         e.dataTransfer.dropEffect = 'move';
       }
     });
 
-    editor.addEventListener('drop', e => {
+    targetRoot.addEventListener('drop', e => {
       if (window._movingImg) {
         e.preventDefault();
         e.stopPropagation();
@@ -1395,13 +1425,15 @@
           range = document.createRange();
           range.setStart(e.rangeParent, e.rangeOffset);
         }
-        if (range && editor.contains(range.commonAncestorContainer)) {
+        if (range && targetRoot.contains(range.commonAncestorContainer)) {
           range.insertNode(img);
         } else {
-          editor.appendChild(img);
+          const fallbackTarget = (isDocxMode() ? (window.DocEditor?.getActiveFlow?.() || targetRoot.querySelector('.doc-flow')) : null) || targetRoot;
+          fallbackTarget.appendChild(img);
         }
         selectImage(img);
         window.DocFlow.Editor.notifyChange();
+        if (isDocxMode()) window.DocEditor?.repaginate?.();
         showToast('Image moved to new position', 'info');
       }
     });
@@ -1428,20 +1460,34 @@
         });
       });
     });
-    observer.observe(editor, { childList: true, subtree: true });
+    observer.observe(targetRoot, { childList: true, subtree: true });
 
-    // Initial attach for shapes, charts, lines, and notes
-    editor.querySelectorAll('.doc-shape-container, .doc-chart-container').forEach(attachShapeListeners);
-    editor.querySelectorAll('hr, .doc-custom-line, .doc-custom-note, .doc-interactive-note, .onenote-sticky-note, .excel-floating-note, .doc-note-card').forEach(attachLineListeners);
+    targetRoot.querySelectorAll('.doc-shape-container, .doc-chart-container').forEach(attachShapeListeners);
+    targetRoot.querySelectorAll('hr, .doc-custom-line, .doc-custom-note, .doc-interactive-note, .onenote-sticky-note, .excel-floating-note, .doc-note-card').forEach(attachLineListeners);
+  }
+
+  function setupDocumentImageListeners() {
+    const editor = $('#editor');
+    if (!editor) return;
+    if (isDocListenersInitialized) {
+      refreshElementListeners();
+      return;
+    }
+    isDocListenersInitialized = true;
+
+    bindDropAndObserve(editor);
+    const workspace = document.getElementById('workspace');
+    if (workspace) bindDropAndObserve(workspace);
 
     let lastLineTouchTime = 0;
     const handleLineTouchSelect = (e) => {
+      const activeContainer = getImgDocContainer();
       const lineTarget = e.target.closest('hr, .doc-custom-line, .doc-custom-note, .doc-interactive-note, .onenote-sticky-note, .excel-floating-note, .doc-note-card');
-      if (lineTarget && editor && editor.contains(lineTarget)) {
+      if (lineTarget && activeContainer && activeContainer.contains(lineTarget)) {
         if (!e.target.closest('.doc-note-close-btn, .excel-note-close-btn, .doc-note-color-input, .doc-note-hidden-color, .doc-note-hidden-header-color')) {
           lastLineTouchTime = Date.now();
           selectLine(lineTarget);
-          if (document.activeElement && (document.activeElement.isContentEditable || document.activeElement.closest?.('#editor, [contenteditable="true"]'))) {
+          if (document.activeElement && (document.activeElement.isContentEditable || document.activeElement.closest?.('#editor, #workspace .doc-flow, [contenteditable="true"]'))) {
             try { document.activeElement.blur(); } catch (_) {}
           }
         }
@@ -1451,8 +1497,9 @@
     document.addEventListener('pointerdown', handleLineTouchSelect, { passive: true });
 
     document.addEventListener('click', e => {
+      const activeContainer = getImgDocContainer();
       const lineTarget = e.target.closest('hr, .doc-custom-line, .doc-custom-note, .doc-interactive-note, .onenote-sticky-note, .excel-floating-note, .doc-note-card');
-      if (lineTarget && editor && editor.contains(lineTarget)) {
+      if (lineTarget && activeContainer && activeContainer.contains(lineTarget)) {
         if (!e.target.closest('.doc-note-close-btn, .excel-note-close-btn, .doc-note-color-input, .doc-note-hidden-color, .doc-note-hidden-header-color')) {
           selectLine(lineTarget);
           return;
@@ -1613,6 +1660,7 @@
   }
 
   function selectLine(line) {
+    if (document.body.classList.contains('reading-mode')) return;
     deselectLine();
     deselectImage();
     selectedLine = line;
@@ -1670,7 +1718,7 @@
       moveHandle.style.left = (clientX - 14) + 'px';
       moveHandle.style.top = (clientY - 14) + 'px';
 
-      const editor = $('#editor');
+      const editor = getImgDocContainer();
       if (!editor) return;
 
       let range = null;
@@ -1692,8 +1740,7 @@
       if (range && editor.contains(range.commonAncestorContainer)) {
         try { range.insertNode(ghostIndicator); } catch (err) { }
       } else {
-        const el = document.elementFromPoint(clientX, clientY);
-        const block = el ? (el.closest('#editor > *') || el.closest('#editor p, #editor div, #editor table, #editor section, #editor h1, #editor h2, #editor h3')) : null;
+        const block = findDropBlockAtPoint(editor, clientX, clientY);
         if (block && editor.contains(block) && block !== ghostIndicator && block !== line) {
           const r = block.getBoundingClientRect();
           if (clientY > r.top + r.height / 2) {
@@ -1714,20 +1761,21 @@
       document.removeEventListener('touchmove', onLineMove);
       document.removeEventListener('touchend', onLineMoveEnd);
 
-      const editor = $('#editor');
+      const editor = getImgDocContainer();
       if (ghostIndicator && ghostIndicator.parentNode) {
         ghostIndicator.parentNode.insertBefore(line, ghostIndicator);
         ghostIndicator.remove();
         ghostIndicator = null;
+        if (isDocxMode()) window.DocEditor?.repaginate?.();
         showToast('Line repositioned', 'success');
       } else {
         const clientX = e.clientX || (e.changedTouches && e.changedTouches[0].clientX);
         const clientY = e.clientY || (e.changedTouches && e.changedTouches[0].clientY);
         if (clientX && clientY && editor) {
-          const el = document.elementFromPoint(clientX, clientY);
-          const block = el ? (el.closest('#editor > *') || el.closest('#editor p, #editor div, #editor table, #editor section, #editor h1, #editor h2, #editor h3')) : null;
+          const block = findDropBlockAtPoint(editor, clientX, clientY);
           if (block && editor.contains(block) && block !== line) {
             block.insertAdjacentElement('afterend', line);
+            if (isDocxMode()) window.DocEditor?.repaginate?.();
             showToast('Line repositioned', 'success');
           }
         }
@@ -1861,7 +1909,7 @@
     const rect = line.getBoundingClientRect();
     if (rect.width === 0 && rect.height === 0) return;
 
-    const editorWrap = document.getElementById('editorWrap');
+    const editorWrap = isDocxMode() ? document.getElementById('workspace') : document.getElementById('editorWrap');
     const wrapRect = editorWrap ? editorWrap.getBoundingClientRect() : null;
     const isOutOfView = wrapRect && (rect.bottom < wrapRect.top || rect.top > wrapRect.bottom);
 
@@ -2476,6 +2524,10 @@
   }
 
   function insertShapeIntoDocument(shapeType, fill, stroke, strokeWidth, size, customParams = null, shadow = 'none') {
+    if (document.body.classList.contains('reading-mode')) {
+      showToast('Editing is disabled in Read Mode', 'info');
+      return;
+    }
     const w = (customParams && customParams.width) ? customParams.width : size;
     const h = (customParams && customParams.height) ? customParams.height : ((shapeType === 'rectangle' || shapeType === 'rounded-rect' || shapeType === 'callout') ? Math.round(w * 0.65) : w);
     const svgHtml = getShapeSvg(shapeType, fill, stroke, strokeWidth, size, customParams);

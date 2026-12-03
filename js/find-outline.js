@@ -409,6 +409,10 @@
   }
 
   function performReplace() {
+    if (document.body.classList.contains('reading-mode')) {
+      showToast('Replace is disabled in Read Mode', 'info');
+      return;
+    }
     if (window.DocFlow.currentMode === 'view') {
       showToast('Replace is not available in read-only PDF mode', 'info');
       return;
@@ -462,6 +466,10 @@
   }
 
   function performReplaceAll() {
+    if (document.body.classList.contains('reading-mode')) {
+      showToast('Replace is disabled in Read Mode', 'info');
+      return;
+    }
     if (window.DocFlow.currentMode === 'view') {
       showToast('Replace is not available in read-only PDF mode', 'info');
       return;
@@ -477,7 +485,14 @@
     const replaceVal = replaceInput ? replaceInput.value : '';
 
     clearFindHighlights();
-    const count = replaceTextInNode(editor, term, replaceVal);
+    let count = 0;
+    if (document.body.classList.contains('docx-mode')) {
+      const flows = Array.from(document.querySelectorAll('#workspace .doc-flow'));
+      flows.forEach(flow => { count += replaceTextInNode(flow, term, replaceVal); });
+      if (count > 0 && window.DocEditor?.repaginate) window.DocEditor.repaginate(true);
+    } else {
+      count = replaceTextInNode(editor, term, replaceVal);
+    }
 
     if (window.DocFlow.Editor) {
       window.DocFlow.Editor.notifyChange();
@@ -629,25 +644,32 @@
       return;
     }
 
+    const isDocx = document.body.classList.contains('docx-mode');
+    const flows = isDocx ? Array.from(document.querySelectorAll('#workspace .doc-flow')) : [editor];
     let text = '';
-    try {
-      const clone = editor.cloneNode(true);
-      clone.querySelectorAll('.doc-watermark-overlay, [data-watermark], .excel-watermark-overlay').forEach(el => el.remove());
-      text = clone.innerText || '';
-    } catch (_) {
-      text = editor.innerText || '';
+    if (isDocx) {
+      text = window.DocEditor?.getPlainText?.() || flows.map(f => f.innerText || '').join('\n');
+    } else {
+      try {
+        const clone = editor.cloneNode(true);
+        clone.querySelectorAll('.doc-watermark-overlay, [data-watermark], .excel-watermark-overlay').forEach(el => el.remove());
+        text = clone.innerText || '';
+      } catch (_) {
+        text = editor.innerText || '';
+      }
     }
+    const countEls = (sel) => flows.reduce((sum, r) => sum + (r ? r.querySelectorAll(sel).length : 0), 0);
     const words = text.trim() ? text.trim().split(/\s+/).filter(Boolean).length : 0;
     const chars = text.length;
     const charsNoSpaces = text.replace(/\s/g, '').length;
     const lines = text ? text.split(/\n/).length : 0;
     const paragraphs = text.split(/\n+/).map(s => s.trim()).filter(Boolean).length;
     const sentences = (text.match(/[.!?]+(\s|$)/g) || []).length;
-    const headings = editor.querySelectorAll('h1, h2, h3, h4').length;
-    const images = editor.querySelectorAll('img').length;
-    const links = editor.querySelectorAll('a[href]').length;
-    const tables = editor.querySelectorAll('table').length;
-    const listItems = editor.querySelectorAll('li').length;
+    const headings = countEls('h1, h2, h3, h4');
+    const images = countEls('img');
+    const links = countEls('a[href]');
+    const tables = countEls('table');
+    const listItems = countEls('li');
     const readMins = words ? Math.max(1, Math.ceil(words / 200)) : 0;
     const speakMins = words ? Math.max(1, Math.ceil(words / 130)) : 0;
     const avgLen = words ? (charsNoSpaces / words).toFixed(1) : '0';

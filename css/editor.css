@@ -2026,6 +2026,12 @@ body.ppt-standard-4-3 #editor .pptx-slide-wrapper {
   top: 38px;
   right: 0;
   width: 220px;
+  max-height: 240px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
   background: var(--bg-secondary, #ffffff);
   border: 1px solid var(--border, #cbd5e1);
   border-radius: 10px;
@@ -2036,6 +2042,15 @@ body.ppt-standard-4-3 #editor .pptx-slide-wrapper {
   gap: 2px;
   z-index: 100;
   user-select: none;
+}
+
+.slide-plus-menu::-webkit-scrollbar {
+  width: 5px;
+}
+
+.slide-plus-menu::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.45);
+  border-radius: 4px;
 }
 
 .slide-plus-menu.open {
@@ -3997,6 +4012,13 @@ body:not([data-mode="empty"]).editor-statusbar-hidden #statusbar {
     height: 28px !important;
     font-size: 12px !important;
   }
+  .slide-plus-menu,
+  body.slide-deck-mode .slide-plus-menu {
+    top: 32px !important;
+    max-height: 175px !important;
+    width: 205px !important;
+    overflow-y: auto !important;
+  }
 }
 
 @media (max-width: 480px) {
@@ -4007,6 +4029,14 @@ body:not([data-mode="empty"]).editor-statusbar-hidden #statusbar {
     min-height: 0 !important;
     max-height: calc(100cqw * var(--ppt-slide-h-in, 7.5) / var(--ppt-slide-w-in, 13.333)) !important;
     overflow: hidden !important;
+  }
+  .slide-plus-menu,
+  body.slide-deck-mode .slide-plus-menu {
+    top: 30px !important;
+    max-height: 145px !important;
+    width: 196px !important;
+    padding: 6px !important;
+    overflow-y: auto !important;
   }
 }
 
@@ -4763,6 +4793,145 @@ tr.excel-page-break-bottom td {
   }
 }
 
+/* PowerPoint Isolated Slide Card Print Rules (Strictly scoped to body.print-pptx-mode) */
+@media print {
+  html:has(body.print-pptx-mode),
+  body.print-pptx-mode {
+    position: static !important;
+    inset: auto !important;
+    display: block !important;
+    width: 100% !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  body.print-pptx-mode .main-content,
+  body.print-pptx-mode #mainContent {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  body.print-pptx-mode .topbar,
+  body.print-pptx-mode .toolbar,
+  body.print-pptx-mode .ribbon-container,
+  body.print-pptx-mode .mobile-ribbon-bar,
+  body.print-pptx-mode .floating-add-menu,
+  body.print-pptx-mode .tab-bar,
+  body.print-pptx-mode .statusbar,
+  body.print-pptx-mode .outline-panel,
+  body.print-pptx-mode .find-bar,
+  body.print-pptx-mode .read-mode-action-bar,
+  body.print-pptx-mode #wordpageApp,
+  body.print-pptx-mode #pdfWrap,
+  body.print-pptx-mode #splitDividerBar,
+  body.print-pptx-mode #splitMirrorPane,
+  body.print-pptx-mode #pptxSlideSidebar,
+  body.print-pptx-mode .pptx-slide-sidebar,
+  body.print-pptx-mode .slide-quick-action-bar,
+  body.print-pptx-mode .slide-plus-action-btn,
+  body.print-pptx-mode .slide-plus-menu,
+  body.print-pptx-mode .slide-overflow-warning,
+  body.print-pptx-mode .slide-speaker-notes,
+  body.print-pptx-mode .slide-speaker-notes * {
+    display: none !important;
+    visibility: hidden !important;
+  }
+
+  body.print-pptx-mode #editorWrap,
+  body.print-pptx-mode #editor,
+  body.print-pptx-mode .editor-page {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    max-width: none !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: transparent !important;
+  }
+
+  body.print-pptx-mode.print-pptx-current .pptx-slide-wrapper:not(.active-slide) {
+    display: none !important;
+  }
+
+  body.print-pptx-mode.print-pptx-current .pptx-slide-wrapper.active-slide {
+    display: block !important;
+    width: 100% !important;
+    max-width: none !important;
+    min-height: 0 !important;
+    margin: 0 auto !important;
+    padding: 4mm 0 !important;
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+    page-break-after: auto !important;
+    break-after: auto !important;
+  }
+
+  body.print-pptx-mode.print-pptx-all .pptx-slide-wrapper {
+    display: block !important;
+    width: 100% !important;
+    max-width: none !important;
+    min-height: 0 !important;
+    margin: 0 auto !important;
+    padding: 4mm 0 !important;
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+    page-break-after: always !important;
+    break-after: page !important;
+  }
+
+  body.print-pptx-mode.print-pptx-all .pptx-slide-wrapper:last-of-type {
+    page-break-after: auto !important;
+    break-after: auto !important;
+  }
+
+  body.print-pptx-mode .pptx-slide-card,
+  body.print-pptx-mode #editor .pptx-slide-card {
+    width: 100% !important;
+    max-width: 850px !important;
+    margin-left: auto !important;
+    margin-right: auto !important;
+    box-shadow: none !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+    color-adjust: exact !important;
+    animation: none !important;
+    transition: none !important;
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+  }
+
+  body.print-pptx-mode.ppt-standard-4-3 #editor .pptx-slide-card,
+  body.print-pptx-mode #editor .pptx-slide-wrapper[data-slide-ratio="4:3"] .pptx-slide-card {
+    max-width: 720px !important;
+  }
+
+  body.print-pptx-mode .pptx-slide-card * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+    color-adjust: exact !important;
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
 /* Word-style Shape In-Text Editing (Issue 3.b) */
 .doc-shape-container {
   position: relative;
@@ -5041,5 +5210,204 @@ tr.excel-page-break-bottom td {
     scroll-padding: 0 !important;
   }
 }
+
+/* ==========================================================================
+   DOCX Paginated Workspace (#wordpageApp) Ribbon & Layout Feature Parity
+   ========================================================================== */
+#wordpageApp.has-custom-margins .page-body {
+  top: calc(var(--header-h, 52px) + var(--docx-margin-top, 12px)) !important;
+  bottom: calc(var(--footer-h, 46px) + var(--docx-margin-bottom, 12px)) !important;
+  left: var(--docx-margin-left, var(--page-padding, 72px)) !important;
+  right: var(--docx-margin-right, var(--page-padding, 72px)) !important;
+}
+
+#wordpageApp.para-spacing-tight .doc-flow p {
+  margin: 2px 0 !important;
+}
+#wordpageApp.para-spacing-relaxed .doc-flow p {
+  margin: 16px 0 !important;
+}
+#wordpageApp.para-spacing-double .doc-flow p {
+  margin: 26px 0 !important;
+}
+
+#wordpageApp.doc-columns-2 .doc-flow {
+  column-count: 2 !important;
+  column-gap: 24px !important;
+}
+#wordpageApp.doc-columns-3 .doc-flow {
+  column-count: 3 !important;
+  column-gap: 20px !important;
+}
+#wordpageApp.doc-columns-divider .doc-flow {
+  column-rule: 1px solid #cbd5e1 !important;
+}
+
+#wordpageApp.doc-hyphen-auto .doc-flow {
+  hyphens: auto !important;
+  -webkit-hyphens: auto !important;
+  word-break: break-word;
+}
+
+#wordpageApp.dir-rtl .doc-flow {
+  direction: rtl !important;
+  text-align: right !important;
+}
+
+#wordpageApp.page-borders-mode .page {
+  outline: 4px double var(--accent, #2563eb) !important;
+  outline-offset: -12px !important;
+}
+#wordpageApp.page-border-box .page {
+  outline: 2px solid var(--text-primary, #334155) !important;
+  outline-offset: -16px !important;
+}
+#wordpageApp.page-border-shadow .page {
+  box-shadow: 0 0 0 8px rgba(0, 0, 0, 0.06), 0 20px 45px rgba(0, 0, 0, 0.2) !important;
+}
+#wordpageApp.page-border-double .page {
+  outline: 4px double var(--text-primary, #334155) !important;
+  outline-offset: -16px !important;
+}
+#wordpageApp.page-border-custom .page {
+  border: var(--docx-custom-border, none) !important;
+  border-radius: var(--docx-custom-radius, 0) !important;
+}
+
+#wordpageApp.print-area-active .page {
+  box-shadow: 0 0 0 2px #16a34a, 0 10px 25px -5px rgba(0, 0, 0, 0.15) !important;
+}
+#wordpageApp.print-area-active .page:first-of-type::after {
+  content: 'PRINT AREA ACTIVE';
+  position: absolute;
+  top: 8px;
+  right: 12px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  color: #16a34a;
+  background: rgba(22, 163, 74, 0.1);
+  padding: 2px 6px;
+  border-radius: 4px;
+  pointer-events: none;
+  z-index: 5;
+}
+
+#wordpageApp.high-contrast-mode .page {
+  filter: invert(0.92) hue-rotate(180deg);
+}
+
+#wordpageApp.web-layout-view .page {
+  width: 100% !important;
+  max-width: 100% !important;
+  height: auto !important;
+  min-height: 100% !important;
+  box-shadow: none !important;
+}
+#wordpageApp.web-layout-view .page-body {
+  position: static !important;
+  padding: 24px 32px !important;
+}
+
+#wordpageApp.show-pilcrow-marks .doc-flow p::after {
+  content: ' \00B6';
+  color: var(--text-muted, #94a3b8);
+  opacity: 0.6;
+  font-weight: normal;
+  user-select: none;
+}
+
+#wordpageApp.show-line-numbers .doc-flow {
+  counter-reset: df-docx-line;
+}
+#wordpageApp.show-line-numbers .doc-flow > p,
+#wordpageApp.show-line-numbers .doc-flow > div:not(.doc-page-break),
+#wordpageApp.show-line-numbers .doc-flow > h1,
+#wordpageApp.show-line-numbers .doc-flow > h2,
+#wordpageApp.show-line-numbers .doc-flow > h3,
+#wordpageApp.show-line-numbers .doc-flow > h4,
+#wordpageApp.show-line-numbers .doc-flow > ul,
+#wordpageApp.show-line-numbers .doc-flow > ol,
+#wordpageApp.show-line-numbers .doc-flow > blockquote {
+  position: relative;
+}
+#wordpageApp.show-line-numbers .doc-flow > p::before,
+#wordpageApp.show-line-numbers .doc-flow > div:not(.doc-page-break)::before,
+#wordpageApp.show-line-numbers .doc-flow > h1::before,
+#wordpageApp.show-line-numbers .doc-flow > h2::before,
+#wordpageApp.show-line-numbers .doc-flow > h3::before,
+#wordpageApp.show-line-numbers .doc-flow > h4::before,
+#wordpageApp.show-line-numbers .doc-flow > ul::before,
+#wordpageApp.show-line-numbers .doc-flow > ol::before,
+#wordpageApp.show-line-numbers .doc-flow > blockquote::before {
+  counter-increment: df-docx-line;
+  content: counter(df-docx-line);
+  position: absolute;
+  left: -38px;
+  width: 28px;
+  text-align: right;
+  font-size: 11px;
+  font-family: Consolas, monospace;
+  color: var(--text-muted, #94a3b8);
+  user-select: none;
+  opacity: 0.7;
+}
+
+#wordpageApp .doc-flow {
+  word-wrap: break-word;
+}
+#wordpageApp .doc-flow.no-wrap-mode {
+  white-space: pre !important;
+  overflow-x: auto !important;
+}
+
+#wordpageApp .page .doc-watermark-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none !important;
+  z-index: 2;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+  overflow: hidden;
+}
+#wordpageApp .page .doc-watermark-overlay[data-wm-pos="top"] {
+  align-items: flex-start;
+  padding-top: 80px;
+}
+#wordpageApp .page .doc-watermark-overlay[data-wm-pos="bottom"] {
+  align-items: flex-end;
+  padding-bottom: 80px;
+}
+
+body.has-split-window.docx-mode #wordpageApp {
+  position: relative !important;
+  inset: auto !important;
+  height: 50% !important;
+  min-height: 80px !important;
+  flex: 1 1 50% !important;
+  overflow-y: auto !important;
+  border-bottom: 2px solid var(--accent, #0284c7) !important;
+}
+
+@media (max-width: 768px) {
+  #wordpageApp.has-custom-margins .page-body {
+    top: calc(var(--header-h, 26px) + min(var(--docx-margin-top, 2px), 6px)) !important;
+    bottom: calc(var(--footer-h, 26px) + min(var(--docx-margin-bottom, 2px), 6px)) !important;
+    left: clamp(8px, var(--docx-margin-left, 14px), 32px) !important;
+    right: clamp(8px, var(--docx-margin-right, 14px), 32px) !important;
+  }
+  #wordpageApp .doc-flow table:not(.excel-grid-table) td,
+  #wordpageApp .doc-flow table:not(.excel-grid-table) th {
+    border-width: 2px !important;
+  }
+  #wordpageApp .doc-flow table:not(.excel-grid-table) {
+    border-collapse: collapse !important;
+    border-width: 2px !important;
+  }
+}
+
 
 

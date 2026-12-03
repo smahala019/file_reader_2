@@ -28,6 +28,42 @@
   let selChangeTimer = null;
 
   const editor = $('#editor');
+
+  function isDocxActive() {
+    return document.body.classList.contains('docx-mode') && !!(window.DocEditor && window.DocEditor.isActive && window.DocEditor.isActive());
+  }
+
+  function getDocxWorkspace() {
+    return document.getElementById('workspace');
+  }
+
+  function getActiveDocRoot() {
+    if (isDocxActive()) {
+      const flow = window.DocEditor?.getActiveFlow?.();
+      if (flow) return flow;
+      const ws = getDocxWorkspace();
+      if (ws) return ws.querySelector('.doc-flow') || ws;
+    }
+    return editor;
+  }
+
+  function getActiveDocContainer() {
+    if (isDocxActive()) {
+      return getDocxWorkspace() || getActiveDocRoot();
+    }
+    return editor;
+  }
+
+  function isNodeInActiveDoc(node) {
+    if (!node) return false;
+    const targetEl = node.nodeType === 1 ? node : node.parentElement;
+    if (!targetEl) return false;
+    if (isDocxActive()) {
+      const ws = getDocxWorkspace();
+      return !!(ws && ws.contains(targetEl) && targetEl.closest('.doc-flow, .hf-area'));
+    }
+    return !!(editor && editor.contains(targetEl));
+  }
   const editorWrap = $('#editorWrap');
 
   // URL Safety validator
@@ -157,6 +193,7 @@
 
   // Safe Insertion at Caret Position (Guaranteed safe execution across browsers)
   function insertNodeAtCursor(node) {
+    if (document.body.classList.contains('reading-mode') || window.DocFlow?.currentMode !== 'edit') return;
     if (document.body.classList.contains('docx-mode') && window.DocEditor && window.DocEditor.getActiveFlow) {
       const activeFlow = window.DocEditor.getActiveFlow();
       if (activeFlow) {
@@ -208,14 +245,15 @@
 
     if (sel && sel.rangeCount > 0) {
       range = sel.getRangeAt(0);
-      if (!editor.contains(range.commonAncestorContainer) && editor !== range.commonAncestorContainer) {
+      if (!isNodeInActiveDoc(range.commonAncestorContainer)) {
         range = null;
       }
     }
 
     if (!range) {
+      const fallbackTarget = getActiveDocRoot() || editor;
       range = document.createRange();
-      range.selectNodeContents(editor);
+      range.selectNodeContents(fallbackTarget);
       range.collapse(false);
       if (sel) {
         sel.removeAllRanges();
@@ -242,7 +280,7 @@
   }
 
   function insertHtmlAtCursor(html) {
-    if (!editor) return;
+    if (document.body.classList.contains('reading-mode') || window.DocFlow?.currentMode !== 'edit' || !editor) return;
     const isSpecialBlock = /<table|<svg|doc-chart-container|doc-page-break/i.test(html);
     const isExcelDoc = document.body.dataset.mode === 'excel' || !!document.querySelector('#editor .excel-spreadsheet-container');
 
@@ -252,7 +290,7 @@
     if (sel && sel.rangeCount > 0) {
       let node = sel.getRangeAt(0).commonAncestorContainer;
       if (node.nodeType === Node.TEXT_NODE) node = node.parentElement;
-      if (node && editor.contains(node)) {
+      if (node && (editor.contains(node) || isNodeInActiveDoc(node))) {
         nodeUnderCursor = node;
         currentCellUnderCursor = node.closest('td, th');
       }
@@ -260,7 +298,7 @@
     if (!nodeUnderCursor && savedSelection) {
       let node = savedSelection.commonAncestorContainer;
       if (node && node.nodeType === Node.TEXT_NODE) node = node.parentElement;
-      if (node && editor.contains(node)) {
+      if (node && (editor.contains(node) || isNodeInActiveDoc(node))) {
         nodeUnderCursor = node;
         currentCellUnderCursor = node.closest('td, th');
       }
@@ -369,7 +407,7 @@
   }
 
   function clearFormatting() {
-    if (window.DocFlow.currentMode !== 'edit' || !editor) return;
+    if (document.body.classList.contains('reading-mode') || window.DocFlow.currentMode !== 'edit' || !editor) return;
 
     // Check if in Excel mode with selected or active cells
     const excelContainer = document.querySelector('.excel-spreadsheet-container');
@@ -415,7 +453,7 @@
       if (container.nodeType === Node.TEXT_NODE) container = container.parentElement;
 
       // Find formatting wrapper tags within selection and safely unwrap them
-      const rootToSearch = (!range.collapsed && container) ? container : editor;
+      const rootToSearch = (!range.collapsed && container) ? container : (getActiveDocRoot() || editor);
       rootToSearch.querySelectorAll('b, strong, i, em, u, s, strike, del, mark, font, sub, sup').forEach(el => {
         if (!isStructuralElement(el) && (range.collapsed || sel.containsNode(el, true))) {
           el.replaceWith(...el.childNodes);
@@ -424,7 +462,7 @@
 
       // Strip character styles from spans or text blocks without touching structural elements
       rootToSearch.querySelectorAll('span, p, h1, h2, h3, h4, h5, h6, li').forEach(el => {
-        if (!isStructuralElement(el) && (range.collapsed || sel.containsNode(el, true))) {
+        if (!isStructuralElement(el) && !el.classList?.contains('doc-flow') && !el.classList?.contains('hf-area') && (range.collapsed || sel.containsNode(el, true))) {
           el.style.fontWeight = '';
           el.style.fontStyle = '';
           el.style.textDecoration = '';
@@ -443,6 +481,7 @@
         }
       });
     }
+    if (isDocxActive()) window.DocEditor?.repaginate?.();
 
     const fontSizeInput = $('#fontSizeInput');
     if (fontSizeInput) fontSizeInput.value = '15';
@@ -577,6 +616,7 @@
   }
 
   function undo() {
+    if (document.body.classList.contains('reading-mode')) return false;
     // If in PDF view mode, handle PDF undo
     if (window.DocFlow?.currentMode === 'view' && window.DocFlow?.PDF?.undoPdf) {
       return window.DocFlow.PDF.undoPdf();
@@ -646,6 +686,7 @@
   }
 
   function redo() {
+    if (document.body.classList.contains('reading-mode')) return false;
     // If in PDF view mode, handle PDF redo
     if (window.DocFlow?.currentMode === 'view' && window.DocFlow?.PDF?.redoPdf) {
       return window.DocFlow.PDF.redoPdf();
@@ -736,6 +777,7 @@
   // Adjusts paragraph/line/list-item margin cleanly without wrapping in <blockquote> or containers,
   // and without affecting the whole page or editor container.
   function applyIndentOutdent(direction) {
+    if (document.body.classList.contains('reading-mode') || window.DocFlow?.currentMode !== 'edit') return false;
     const isIndent = direction === 'indent';
     const STEP = 28; // 28px standard indent step (clean quarter-inch equivalent)
 
@@ -750,10 +792,10 @@
       return true;
     }
 
-    // 2. Standard Editor
+    // 2. Standard Editor & DOCX
     const sel = window.getSelection();
     if (!sel || !sel.rangeCount) return false;
-    const editorEl = editor || document.getElementById('editor');
+    const editorEl = getActiveDocContainer() || editor || document.getElementById('editor');
     if (!editorEl) return false;
 
     const range = sel.getRangeAt(0);
@@ -762,15 +804,15 @@
     const findBlock = (node) => {
       let cur = (node && node.nodeType === 3) ? node.parentElement : node;
       while (cur && cur !== editorEl) {
-        if (cur.classList && (cur.classList.contains('page-sheet') || cur.classList.contains('editor-page') || cur.id === 'editor')) {
+        if (cur.classList && (cur.classList.contains('page-sheet') || cur.classList.contains('editor-page') || cur.classList.contains('doc-flow') || cur.classList.contains('page-body') || cur.classList.contains('page') || cur.classList.contains('hf-area') || cur.id === 'editor' || cur.id === 'workspace')) {
           break;
         }
         const tag = cur.tagName ? cur.tagName.toLowerCase() : '';
         if (['p', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'pre', 'blockquote', 'td', 'th'].includes(tag)) {
           return cur;
         }
-        if (tag === 'div' && (cur.parentElement === editorEl || cur.closest('.pptx-slide-card') || cur.closest('.page-sheet') || cur.closest('.editor-page'))) {
-          if (!cur.classList.contains('pptx-slide-card') && !cur.classList.contains('page-sheet') && !cur.classList.contains('editor-page')) {
+        if (tag === 'div' && (cur.parentElement === editorEl || cur.closest('.doc-flow') || cur.closest('.pptx-slide-card') || cur.closest('.page-sheet') || cur.closest('.editor-page'))) {
+          if (!cur.classList.contains('doc-flow') && !cur.classList.contains('page-body') && !cur.classList.contains('page') && !cur.classList.contains('hf-area') && !cur.classList.contains('pptx-slide-card') && !cur.classList.contains('page-sheet') && !cur.classList.contains('editor-page')) {
             return cur;
           }
         }
@@ -840,6 +882,10 @@
 
   // Command Execution
   function execCmd(cmd, value = null) {
+    if (document.body.classList.contains('reading-mode')) {
+      showToast('Document editing is disabled in Read Mode', 'warning');
+      return false;
+    }
     if (cmd === 'undo') {
       if (document.body.classList.contains('docx-mode') && window.DocEditor && window.DocEditor.undo) {
         window.DocEditor.undo();
@@ -860,10 +906,6 @@
       return true;
     }
 
-    if (document.body.classList.contains('reading-mode')) {
-      showToast('Document editing is disabled in Read Mode', 'warning');
-      return false;
-    }
     if (window.DocFlow.currentMode !== 'edit') {
       showToast('Open or switch to an editable document first', 'info');
       return false;
@@ -1020,7 +1062,7 @@
     saveSnapshot();
 
     const selectedImg = window.DocFlow.ImageManager?.getSelectedImage?.();
-    const activeDocTable = window._activeDocTable || (typeof activeTable !== 'undefined' && activeTable) || editor.querySelector('table.df-table-selected');
+    const activeDocTable = window._activeDocTable || (typeof activeTable !== 'undefined' && activeTable) || (getActiveDocContainer() || editor)?.querySelector('table.df-table-selected');
     const targetVisualElement = selectedImg || activeDocTable;
 
     if (targetVisualElement && !targetVisualElement.closest('.excel-spreadsheet-container') && (cmd === 'justifyLeft' || cmd === 'justifyCenter' || cmd === 'justifyRight' || cmd === 'justifyFull')) {
@@ -1206,7 +1248,7 @@
     try {
       const fontSizeInput = $('#fontSizeInput');
       const sel = window.getSelection();
-      if (fontSizeInput && sel && sel.rangeCount && editor.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+      if (fontSizeInput && sel && sel.rangeCount && isNodeInActiveDoc(sel.getRangeAt(0).commonAncestorContainer)) {
         if (document.activeElement !== fontSizeInput) {
           let node = sel.getRangeAt(0).startContainer;
           if (node.nodeType === Node.TEXT_NODE) node = node.parentElement;
@@ -1866,7 +1908,8 @@
     const selectTable = (tbl) => {
       if (!tbl || tbl.classList.contains('excel-grid-table') || tbl.closest('.excel-spreadsheet-container')) return;
       window._activeDocTable = tbl;
-      editor.querySelectorAll('table.df-table-selected').forEach(t => {
+      const targetRoot = getActiveDocContainer() || editor;
+      targetRoot.querySelectorAll('table.df-table-selected').forEach(t => {
         if (t !== tbl) t.classList.remove('df-table-selected');
       });
       tbl.classList.add('df-table-selected');
@@ -1946,7 +1989,7 @@
     // Table Removal Logic for Backspace & Delete (Issue 2)
     const tryRemoveTableOnKey = (isDeleteKey = false) => {
       // 1. If a table is explicitly selected (.df-table-selected)
-      const selectedTable = editor.querySelector('table.df-table-selected');
+      const selectedTable = (getActiveDocContainer() || editor).querySelector('table.df-table-selected');
       if (selectedTable && !selectedTable.classList.contains('excel-grid-table') && !selectedTable.closest('.excel-spreadsheet-container')) {
         removeTableCleanly(selectedTable);
         return true;
@@ -1960,7 +2003,7 @@
 
       // 2. If cursor/selection is inside a document table (Issue 2)
       const curTable = node.closest ? node.closest('table:not(.excel-grid-table)') : null;
-      if (curTable && editor.contains(curTable) && !curTable.closest('.excel-spreadsheet-container')) {
+      if (curTable && isNodeInActiveDoc(curTable) && !curTable.closest('.excel-spreadsheet-container')) {
         const tblText = (curTable.innerText || curTable.textContent || '').trim();
         const isEmptyTable = tblText.length === 0;
 
@@ -2081,9 +2124,9 @@
     let spreadsheetScrollTimer = null;
 
     const onExcelScroll = () => {
+      const wrap = isDocxActive() ? getDocxWorkspace() : $('#editorWrap');
       // Never interrupt or reset while user is actively resizing or moving table
       if (isCornerResizing || isTableMoving || resizingCol || resizingRow) {
-        const wrap = $('#editorWrap');
         if (wrap && resizeLockScrollTop !== null) {
           wrap.scrollTop = resizeLockScrollTop;
           wrap.scrollLeft = resizeLockScrollLeft;
@@ -2103,7 +2146,6 @@
       }, 500);
 
       if (activeTable) {
-        const wrap = $('#editorWrap');
         const wrapRect = wrap ? wrap.getBoundingClientRect() : { top: 0, bottom: window.innerHeight, left: 0, right: window.innerWidth };
         const r = activeTable.getBoundingClientRect();
         if (r.bottom < wrapRect.top || r.top > wrapRect.bottom || r.right < wrapRect.left || r.left > wrapRect.right) {
@@ -2120,11 +2162,12 @@
     window.addEventListener('scroll', onExcelScroll, { capture: true, passive: true });
     window.addEventListener('wheel', onExcelScroll, { capture: true, passive: true });
     $('#editorWrap')?.addEventListener('scroll', onExcelScroll, { capture: true, passive: true });
+    getDocxWorkspace()?.addEventListener('scroll', onExcelScroll, { capture: true, passive: true });
     document.querySelector('.excel-spreadsheet-container')?.addEventListener('scroll', onExcelScroll, { capture: true, passive: true });
     document.querySelector('.excel-sheet-viewport')?.addEventListener('scroll', onExcelScroll, { capture: true, passive: true });
 
     const handleTableMove = (clientX, clientY) => {
-      const wrap = $('#editorWrap');
+      const wrap = isDocxActive() ? getDocxWorkspace() : $('#editorWrap');
       if (wrap && resizeLockScrollTop !== null && (isCornerResizing || isTableMoving || resizingCol || resizingRow)) {
         wrap.scrollTop = resizeLockScrollTop;
         wrap.scrollLeft = resizeLockScrollLeft;
@@ -2182,7 +2225,7 @@
         tableMoveHandle.style.left = (clientX - 12) + 'px';
         tableMoveHandle.style.top = (clientY - 12) + 'px';
 
-        const editor = $('#editor');
+        const activeRoot = getActiveDocContainer();
         if (!tableGhostIndicator) {
           tableGhostIndicator = document.createElement('span');
           tableGhostIndicator.id = 'dfTableMoveGhost';
@@ -2200,14 +2243,18 @@
           }
         }
 
-        if (range && editor?.contains(range.commonAncestorContainer) && !activeTable.contains(range.commonAncestorContainer)) {
+        if (range && activeRoot?.contains(range.commonAncestorContainer) && !activeTable.contains(range.commonAncestorContainer)) {
           try {
             range.insertNode(tableGhostIndicator);
           } catch (_) {}
         } else {
           const el = document.elementFromPoint(clientX, clientY);
-          const block = el ? (el.closest('#editor > *') || el.closest('#editor p, #editor div, #editor table, #editor section, #editor h1, #editor h2, #editor h3')) : null;
-          if (block && editor?.contains(block) && block !== tableGhostIndicator && block !== activeTable && !activeTable.contains(block)) {
+          const block = el ? (
+            isDocxActive()
+              ? (el.closest('#workspace .doc-flow > *') || el.closest('#workspace .doc-flow p, #workspace .doc-flow div, #workspace .doc-flow table, #workspace .doc-flow h1, #workspace .doc-flow h2, #workspace .doc-flow h3'))
+              : (el.closest('#editor > *') || el.closest('#editor p, #editor div, #editor table, #editor section, #editor h1, #editor h2, #editor h3'))
+          ) : null;
+          if (block && activeRoot?.contains(block) && block !== tableGhostIndicator && block !== activeTable && !activeTable.contains(block)) {
             const r = block.getBoundingClientRect();
             if (clientY > r.top + r.height / 2) {
               block.insertAdjacentElement('afterend', tableGhostIndicator);
@@ -2521,17 +2568,23 @@
         isTableMoving = false;
         tableMoveHandle.style.pointerEvents = 'auto';
 
-        const editor = $('#editor');
+        const activeRoot = getActiveDocContainer();
         if (tableGhostIndicator && tableGhostIndicator.parentNode && activeTable) {
           tableGhostIndicator.parentNode.insertBefore(activeTable, tableGhostIndicator);
           tableGhostIndicator.remove();
           tableGhostIndicator = null;
+          if (isDocxActive()) window.DocEditor?.repaginate?.();
           showToast('Table repositioned', 'success');
-        } else if (activeTable && editor && clientX !== undefined && clientY !== undefined) {
+        } else if (activeTable && activeRoot && clientX !== undefined && clientY !== undefined) {
           const el = document.elementFromPoint(clientX, clientY);
-          const block = el ? (el.closest('#editor > *') || el.closest('#editor p, #editor div, #editor table, #editor section, #editor h1, #editor h2, #editor h3')) : null;
-          if (block && editor.contains(block) && block !== activeTable && !activeTable.contains(block)) {
+          const block = el ? (
+            isDocxActive()
+              ? (el.closest('#workspace .doc-flow > *') || el.closest('#workspace .doc-flow p, #workspace .doc-flow div, #workspace .doc-flow table, #workspace .doc-flow h1, #workspace .doc-flow h2, #workspace .doc-flow h3'))
+              : (el.closest('#editor > *') || el.closest('#editor p, #editor div, #editor table, #editor section, #editor h1, #editor h2, #editor h3'))
+          ) : null;
+          if (block && activeRoot.contains(block) && block !== activeTable && !activeTable.contains(block)) {
             block.insertAdjacentElement('afterend', activeTable);
+            if (isDocxActive()) window.DocEditor?.repaginate?.();
             showToast('Table repositioned', 'success');
           }
         }
@@ -2683,7 +2736,7 @@
 
   // Set Font Size (Arbitrary number in points/px with no limit)
   function setFontSize(val) {
-    if (window.DocFlow.currentMode !== 'edit' || !editor) return;
+    if (document.body.classList.contains('reading-mode') || window.DocFlow.currentMode !== 'edit' || !editor) return;
     const size = Math.max(1, parseInt(val, 10) || 15);
     focusEditor();
 
@@ -2734,7 +2787,8 @@
     } catch (e) { }
 
     // Locate all newly created font/span elements with size 7 / xxx-large
-    const fontNodes = editor.querySelectorAll('font[size="7"], [style*="-webkit-xxx-large"], [style*="xxx-large"]');
+    const sizeRoot = (isDocxActive() ? getDocxWorkspace() : null) || editor;
+    const fontNodes = sizeRoot.querySelectorAll('font[size="7"], [style*="-webkit-xxx-large"], [style*="xxx-large"]');
     fontNodes.forEach(node => {
       node.removeAttribute('size');
       node.style.fontSize = size + 'px';
@@ -2742,12 +2796,13 @@
 
     notifyChange();
     updateToolbarState();
+    if (isDocxActive()) window.DocEditor?.repaginate?.();
     showToast(`Font size set to ${size}px`, 'info');
   }
 
   // Bullet and Numbering List Style Applicator
   function applyListStyle(type) {
-    if (window.DocFlow.currentMode !== 'edit' || !editor) return;
+    if (document.body.classList.contains('reading-mode') || window.DocFlow.currentMode !== 'edit' || !editor) return;
     focusEditor();
 
     const isOrdered = ['decimal', 'lower-alpha', 'upper-alpha', 'lower-roman', 'upper-roman'].includes(type);
@@ -2806,12 +2861,19 @@
 
     notifyChange();
     updateToolbarState();
+    if (isDocxActive()) window.DocEditor?.repaginate?.();
     showToast(`List style applied: ${type}`, 'info');
   }
 
   // Line Spacing Applicator
   function applyLineSpacing(spacing) {
-    if (window.DocFlow.currentMode !== 'edit' || !editor) return;
+    if (document.body.classList.contains('reading-mode') || window.DocFlow.currentMode !== 'edit') return;
+    if (isDocxActive()) {
+      window.DocEditor?.setLineSpacing?.(spacing);
+      notifyChange();
+      return;
+    }
+    if (!editor) return;
     focusEditor();
     const sel = window.getSelection();
     if (!sel || !sel.rangeCount) return;
@@ -2834,7 +2896,7 @@
 
   // Change Case (Sentence, lower, UPPER, Title)
   function changeTextCase(mode) {
-    if (window.DocFlow.currentMode !== 'edit' || !editor) return;
+    if (document.body.classList.contains('reading-mode') || window.DocFlow.currentMode !== 'edit' || !editor) return;
     restoreSelection();
     let sel = window.getSelection();
     if (!sel || !sel.rangeCount || sel.isCollapsed) {
@@ -2870,7 +2932,9 @@
   let isFormatPainterActive = false;
 
   function toggleFormatPainter() {
-    if (window.DocFlow.currentMode !== 'edit' || !editor) return;
+    if (document.body.classList.contains('reading-mode') || window.DocFlow.currentMode !== 'edit') return;
+    const activeContainer = getActiveDocContainer() || editor;
+    if (!activeContainer) return;
     if (isFormatPainterActive) {
       resetFormatPainter();
       showToast('Format Painter: OFF', 'info');
@@ -2882,8 +2946,9 @@
       const node = sel.anchorNode;
       el = node ? (node.nodeType === 1 ? node : node.parentElement) : null;
     }
-    if (!el || el === editor) {
-      el = editor.querySelector('p, h1, h2, h3, span, strong, em') || editor;
+    const activeRoot = getActiveDocRoot() || editor;
+    if (!el || el === editor || el.classList?.contains('doc-flow')) {
+      el = activeRoot.querySelector('p, h1, h2, h3, span, strong, em') || activeRoot;
     }
 
     const comp = window.getComputedStyle(el);
@@ -2900,7 +2965,7 @@
     isFormatPainterActive = true;
     const painterBtn = $('#formatPainterBtn');
     painterBtn?.classList.add('active');
-    editor.style.cursor = 'copy';
+    activeContainer.style.cursor = 'copy';
     document.body.style.cursor = 'copy';
     showToast('Format Painter: ON (Select text to paint; click again or dblclick to turn OFF)', 'info');
   }
@@ -2911,14 +2976,16 @@
     const painterBtn = $('#formatPainterBtn');
     painterBtn?.classList.remove('active');
     if (editor) editor.style.cursor = '';
+    const ws = getDocxWorkspace();
+    if (ws) ws.style.cursor = '';
     document.body.style.cursor = '';
     showToast('Format painter reset to normal/default', 'info');
   }
 
   function applyFormatPainterToSelection() {
-    if (!isFormatPainterActive || !copiedFormatStyle || !editor) return;
+    if (!isFormatPainterActive || !copiedFormatStyle) return;
     const sel = window.getSelection();
-    if (!sel || !sel.rangeCount) return;
+    if (!sel || !sel.rangeCount || !isNodeInActiveDoc(sel.getRangeAt(0).commonAncestorContainer)) return;
 
     if (!sel.isCollapsed) {
       // Highlighted selection: Apply formatting to selected text
@@ -2968,7 +3035,8 @@
 
   // Sort Selected Lines or Table Rows Alphabetically (Issue 1.3 & 1.5: Ascending or Descending)
   function sortSelectedTextOrTable(direction = 'asc') {
-    if (window.DocFlow.currentMode !== 'edit' || !editor) return;
+    if (document.body.classList.contains('reading-mode') || window.DocFlow.currentMode !== 'edit') return;
+    if (!editor && !isDocxActive()) return;
     const isDesc = direction === 'desc';
     const sel = window.getSelection();
 
@@ -2978,7 +3046,7 @@
     const table = (node ? node.closest('table') : null) ||
                   (activeExcelCell ? activeExcelCell.closest('table') : null) ||
                   document.querySelector('.excel-spreadsheet-container .excel-grid-table') ||
-                  document.querySelector('#editor table');
+                  (isDocxActive() ? getDocxWorkspace()?.querySelector('.doc-flow table') : document.querySelector('#editor table'));
 
     if (table) {
       saveSnapshot(true);
@@ -3080,6 +3148,7 @@
 
       notifyChange();
       saveSnapshot(true);
+      if (isDocxActive()) window.DocEditor?.repaginate?.();
       showToast(`Sorted spreadsheet data ${isDesc ? 'Descending (Z to A)' : 'Ascending (A to Z)'} on Column ${colIndex}`, 'success');
       return;
     }
@@ -3119,6 +3188,7 @@
 
           notifyChange();
           saveSnapshot(true);
+          if (isDocxActive()) window.DocEditor?.repaginate?.();
           showToast(`Sorted ${lisToSort.length} list items ${isDesc ? 'Descending (Z to A)' : 'Ascending (A to Z)'}`, 'success');
           return;
         }
@@ -3126,13 +3196,13 @@
 
       // 2. Check if multiple distinct paragraphs or blocks are selected
       if (range) {
-        const editorEl = editor || document.getElementById('editor');
+        const editorEl = getActiveDocRoot() || editor || document.getElementById('editor');
         const blocks = [];
         const walker = document.createTreeWalker(range.commonAncestorContainer, NodeFilter.SHOW_ELEMENT, null);
         let el = walker.currentNode;
         while (el) {
-          if (range.intersectsNode(el) && ['p', 'div', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'].includes(el.tagName.toLowerCase())) {
-            if (el.parentElement === range.commonAncestorContainer || (editorEl && el.parentElement === editorEl) || el.parentElement?.classList?.contains('page-sheet') || el.parentElement?.classList?.contains('editor-page')) {
+          if (range.intersectsNode(el) && ['p', 'div', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'].includes(el.tagName.toLowerCase()) && !el.classList?.contains('doc-flow')) {
+            if (el.parentElement === range.commonAncestorContainer || (editorEl && el.parentElement === editorEl) || el.parentElement?.classList?.contains('doc-flow') || el.parentElement?.classList?.contains('page-sheet') || el.parentElement?.classList?.contains('editor-page')) {
               if (!blocks.includes(el)) blocks.push(el);
             }
           }
@@ -3153,6 +3223,7 @@
           blocks.forEach(b => parent.insertBefore(b, refNode));
           notifyChange();
           saveSnapshot(true);
+          if (isDocxActive()) window.DocEditor?.repaginate?.();
           showToast(`Sorted ${blocks.length} paragraphs ${isDesc ? 'Descending (Z to A)' : 'Ascending (A to Z)'}`, 'success');
           return;
         }
@@ -3183,7 +3254,7 @@
 
   // Apply Colorful Text Shadows (Issue 2)
   function applyTextShadow(shadowValue) {
-    if (window.DocFlow.currentMode !== 'edit' || !editor) return;
+    if (document.body.classList.contains('reading-mode') || window.DocFlow.currentMode !== 'edit' || !editor) return;
     const sel = window.getSelection();
     if (!sel || !sel.rangeCount) {
       showToast('Select text first to apply text shadow', 'info');
@@ -3242,28 +3313,35 @@
 
   // Word Wrap Toggle (Notepad style — expands editor page width when unwrapped)
   function toggleWordWrap() {
-    if (!editor) return;
+    const targetWrapEl = isDocxActive() ? getActiveDocRoot() : editor;
+    if (!targetWrapEl) return;
     const btn = $('#wordWrapBtn');
-    const isNowrap = editor.classList.contains('no-wrap-mode') || editor.style.whiteSpace === 'nowrap';
+    const isNowrap = targetWrapEl.classList.contains('no-wrap-mode') || targetWrapEl.style.whiteSpace === 'nowrap';
+    const flows = isDocxActive() ? (window.DocEditor?.getAllFlows?.() || [targetWrapEl]) : [targetWrapEl];
     if (isNowrap) {
-      editor.classList.remove('no-wrap-mode');
-      editor.style.whiteSpace = 'normal';
-      editor.style.wordBreak = 'break-word';
+      flows.forEach(el => {
+        el.classList.remove('no-wrap-mode');
+        el.style.whiteSpace = 'normal';
+        el.style.wordBreak = 'break-word';
+      });
       btn?.classList.remove('active');
       showToast('Word Wrap: ON', 'info');
     } else {
-      editor.classList.add('no-wrap-mode');
-      editor.style.whiteSpace = 'pre';
-      editor.style.wordBreak = 'normal';
+      flows.forEach(el => {
+        el.classList.add('no-wrap-mode');
+        el.style.whiteSpace = 'pre';
+        el.style.wordBreak = 'normal';
+      });
       btn?.classList.add('active');
       showToast('Word Wrap: OFF (Page auto-expands & scrolls horizontally)', 'info');
     }
     notifyChange();
+    if (isDocxActive()) window.DocEditor?.repaginate?.();
   }
 
   // Column Break insertion (Custom visual separator line in editor, break in print)
   function insertColumnBreak() {
-    if (window.DocFlow.currentMode !== 'edit' || !editor) {
+    if (document.body.classList.contains('reading-mode') || window.DocFlow.currentMode !== 'edit' || !editor) {
       showToast('Open a document in edit mode first', 'info');
       return;
     }
@@ -3330,7 +3408,7 @@
 
   // Write After Any Visual Element (Shape, Image, Chart, Table, Note)
   function writeAfterElement(visualTarget) {
-    if (!visualTarget || !editor) return false;
+    if (document.body.classList.contains('reading-mode') || !visualTarget || !editor) return false;
     if (window.DocFlow.currentMode !== 'edit') return false;
 
     // Handle PPTX slide card
@@ -3372,11 +3450,12 @@
 
     // Flow document: DOCX, MD, HTML, TXT
     saveSnapshot(true);
-    const page = visualTarget.closest?.('.page-sheet, .editor-page') || editor;
+    const activeRoot = getActiveDocRoot() || editor;
+    const page = visualTarget.closest?.('.doc-flow, .page-sheet, .editor-page') || activeRoot;
 
     // Find root block containing the visual element or the element itself
     let blockContainer = visualTarget;
-    while (blockContainer.parentElement && blockContainer.parentElement !== page && blockContainer.parentElement !== editor) {
+    while (blockContainer.parentElement && blockContainer.parentElement !== page && blockContainer.parentElement !== activeRoot && blockContainer.parentElement !== editor) {
       blockContainer = blockContainer.parentElement;
     }
 
@@ -3402,10 +3481,12 @@
       s.addRange(r);
       savedSelection = r.cloneRange();
     }
-    editor.focus();
+    if (isDocxActive()) window.DocEditor?.focus?.();
+    else editor.focus();
     try { targetP.focus(); } catch (_) {}
     focusEditor(true);
     try { targetP.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (_) {}
+    if (isDocxActive()) window.DocEditor?.repaginate?.();
     notifyChange();
     saveSnapshot(true);
     showToast('Ready to write after element', 'info');
@@ -3548,8 +3629,8 @@
         if (sel && sel.isCollapsed && sel.rangeCount > 0) {
           let node = sel.getRangeAt(0).startContainer;
           if (node.nodeType === Node.TEXT_NODE) node = node.parentElement;
-          const block = node?.closest('p, div, h1, h2, h3, h4, h5, h6, li, td, th');
-          if (block && editor.contains(block)) {
+          const block = node?.closest('p, div:not(.doc-flow):not(.page-body):not(.page), h1, h2, h3, h4, h5, h6, li, td, th');
+          if (block && isNodeInActiveDoc(block)) {
             block.style.fontFamily = fontVal;
           } else {
             document.execCommand('fontName', false, fontVal);
@@ -3560,6 +3641,7 @@
         notifyChange();
         saveSnapshot();
         updateToolbarState();
+        if (isDocxActive()) window.DocEditor?.repaginate?.();
       }
       $$('#fontFamilyPopover .spacing-opt-item').forEach(el => {
         el.classList.toggle('active', el.dataset.font === fontVal || el.dataset.name?.toLowerCase() === (fontName || '').toLowerCase());
@@ -3902,18 +3984,18 @@
       function findVisualTarget(clientX, clientY, target, page) {
         // 1. Direct target or parent
         let visual = (target && target.closest?.('.doc-shape-container, .doc-chart-container, .doc-table, table:not(.excel-grid-table), img, .onenote-sticky-note, .doc-interactive-note, .doc-custom-note, hr, .doc-line-separator'));
-        if (visual && editor.contains(visual)) return visual;
+        if (visual && isNodeInActiveDoc(visual)) return visual;
 
         // 2. Element from point
         if (document.elementFromPoint) {
           const elAtPoint = document.elementFromPoint(clientX, clientY);
           visual = elAtPoint?.closest?.('.doc-shape-container, .doc-chart-container, .doc-table, table:not(.excel-grid-table), img, .onenote-sticky-note, .doc-interactive-note, .doc-custom-note, hr, .doc-line-separator');
-          if (visual && editor.contains(visual)) return visual;
+          if (visual && isNodeInActiveDoc(visual)) return visual;
         }
 
         // 3. Active selected image / shape proximity
         const selectedImg = window.DocFlow.ImageManager?.getSelectedImage?.();
-        if (selectedImg && editor.contains(selectedImg)) {
+        if (selectedImg && isNodeInActiveDoc(selectedImg)) {
           const sRect = selectedImg.getBoundingClientRect();
           if (clientX >= sRect.left - 40 && clientX <= sRect.right + 250 && clientY >= sRect.top - 60 && clientY <= sRect.bottom + 60) {
             return selectedImg;
@@ -3921,7 +4003,7 @@
         }
 
         // 4. Proximity check: Tapped to the right of or just below a visual element
-        const container = page || editor;
+        const container = page || getActiveDocRoot() || editor;
         const allVisuals = Array.from(container.querySelectorAll('.doc-shape-container, .doc-chart-container, .doc-table, table:not(.excel-grid-table), img, .onenote-sticky-note, .doc-interactive-note, .doc-custom-note'));
         for (let i = allVisuals.length - 1; i >= 0; i--) {
           const v = allVisuals[i];
@@ -4038,17 +4120,50 @@
         }
 
         // 2. Flow Documents: DOCX, MD, HTML, TXT (Pages or continuous flow)
-        const page = (target && target.closest('.page-sheet, .editor-page')) || editor;
+        const clickedDocxPage = isDocxActive() ? (target && target.closest('.page')) : null;
+        const page = (target && target.closest('.doc-flow, .page-sheet, .editor-page')) ||
+          (clickedDocxPage && clickedDocxPage.querySelector('.doc-flow')) ||
+          getActiveDocRoot() || editor;
+        if (isDocxActive() && page.classList?.contains('doc-flow')) {
+          window.DocEditor?.setActiveFlow?.(page);
+        }
+        const focusFlowNoJump = (pNode) => {
+          const r = document.createRange();
+          r.setStart(pNode, 0);
+          r.collapse(true);
+          const s = window.getSelection();
+          if (s) {
+            s.removeAllRanges();
+            s.addRange(r);
+            savedSelection = r.cloneRange();
+          }
+          if (isDocxActive() && page.classList?.contains('doc-flow')) {
+            window.DocEditor?.setActiveFlow?.(page);
+            window.DocEditor?.focus?.(page);
+          } else {
+            try { editor.focus({ preventScroll: true }); } catch (_) { editor.focus(); }
+            focusEditor(true);
+          }
+        };
+        const pageBody = page.closest?.('.page-body');
         const pRect = page.getBoundingClientRect();
-        const padLeft = parseFloat(getComputedStyle(page).paddingLeft) || 24;
-        const padTop = parseFloat(getComputedStyle(page).paddingTop) || 24;
+        const bodyRect = pageBody ? pageBody.getBoundingClientRect() : pRect;
+        const csPage = getComputedStyle(page);
+        const rawPadLeft = parseFloat(csPage.paddingLeft);
+        const rawPadTop = parseFloat(csPage.paddingTop);
+        const padLeft = page.classList?.contains('doc-flow')
+          ? (Number.isFinite(rawPadLeft) ? rawPadLeft : 0)
+          : (rawPadLeft || 24);
+        const padTop = page.classList?.contains('doc-flow')
+          ? (Number.isFinite(rawPadTop) ? rawPadTop : 0)
+          : (rawPadTop || 24);
         const rawIndent = clientX - pRect.left - padLeft;
-        const maxIndent = isMobileView() ? Math.max(0, pRect.width - padLeft - 90) : (pRect.width - padLeft - 60);
+        const maxIndent = isMobileView() ? Math.max(0, pRect.width - padLeft - 90) : Math.max(0, pRect.width - padLeft - 60);
         const indent = Math.max(0, Math.min(Math.round(maxIndent), Math.round(rawIndent)));
 
         // Feature: Write After Any Shape, Image, Chart, Table, or Visual Element (User Request)
         const visualTarget = findVisualTarget(clientX, clientY, target, page);
-        if (visualTarget && editor.contains(visualTarget)) {
+        if (visualTarget && isNodeInActiveDoc(visualTarget)) {
           writeAfterElement(visualTarget);
           return;
         }
@@ -4056,14 +4171,39 @@
         // All direct content blocks in the page
         const blocks = Array.from(page.querySelectorAll(':scope > p, :scope > div:not(.doc-page-break):not(.page-header):not(.page-footer), :scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > h5, :scope > h6, :scope > ul, :scope > ol, :scope > table, :scope > blockquote, :scope > section, :scope > img, :scope > .doc-shape-container, :scope > .doc-chart-container'));
 
+        const measureStepPx = () => {
+          const sample = blocks[blocks.length - 1] || page.querySelector('p, div');
+          if (sample) {
+            const sr = sample.getBoundingClientRect();
+            const scs = getComputedStyle(sample);
+            const mb = parseFloat(scs.marginBottom) || 0;
+            if (sr.height > 8) return Math.max(16, Math.min(34, sr.height + mb));
+          }
+          const flowCs = getComputedStyle(page);
+          const lh = parseFloat(flowCs.lineHeight);
+          const fs = parseFloat(flowCs.fontSize) || 16;
+          return Number.isFinite(lh) ? Math.max(16, Math.min(34, lh + 4)) : Math.max(18, Math.round(fs * 1.4));
+        };
+        const stepPx = measureStepPx();
+
         // Feature: Write anywhere on EMPTY page (User Request: "no matter page is empty or not")
         const isEmptyPage = blocks.length === 0 || (page.textContent.trim() === '' && !page.querySelector('img, .doc-shape-container, .doc-chart-container, table'));
         if (isEmptyPage) {
           saveSnapshot(true);
-          page.innerHTML = '';
+          const preservedPageStart = page.dataset ? page.dataset.pageStart : undefined;
+          if (page.classList?.contains('doc-flow') || page === editor) {
+            page.innerHTML = '';
+          } else {
+            blocks.forEach(b => b.remove());
+          }
+          if (preservedPageStart !== undefined && page.dataset) {
+            page.dataset.pageStart = preservedPageStart;
+          }
           const fromY = pRect.top + padTop;
-          const gap = Math.max(0, clientY - fromY);
-          const linesCount = Math.max(1, Math.min(30, Math.floor(gap / 26)));
+          const clampedY = pageBody ? Math.min(clientY, bodyRect.bottom - stepPx) : clientY;
+          const gap = Math.max(0, clampedY - fromY);
+          const maxAvailLines = pageBody ? Math.max(1, Math.floor(Math.max(stepPx, bodyRect.bottom - fromY - 6) / stepPx)) : 42;
+          const linesCount = Math.max(1, Math.min(maxAvailLines, Math.floor(gap / stepPx) + 1));
 
           for (let i = 0; i < linesCount - 1; i++) {
             const emptyP = document.createElement('p');
@@ -4078,30 +4218,24 @@
           }
           page.appendChild(targetP);
 
-          const r = document.createRange();
-          r.setStart(targetP, 0);
-          r.collapse(true);
-          const s = window.getSelection();
-          if (s) {
-            s.removeAllRanges();
-            s.addRange(r);
-            savedSelection = r.cloneRange();
+          if (isDocxActive()) {
+            const keepWsTop = getDocxWorkspace()?.scrollTop ?? null;
+            window.DocEditor?.repaginate?.();
+            if (keepWsTop !== null && getDocxWorkspace()) getDocxWorkspace().scrollTop = keepWsTop;
           }
-          editor.focus();
-          try { targetP.focus(); } catch (_) {}
-          focusEditor(true);
+          focusFlowNoJump(targetP);
           notifyChange();
           saveSnapshot(true);
           return;
         }
 
-        // Check if double click/tap is below the last block on this page/editor
+        // Check if click/tap is below the last block on this page/editor
         let isBelowLastBlock = false;
         let lastRect = null;
         if (blocks.length > 0) {
           const lastBlock = blocks[blocks.length - 1];
           lastRect = lastBlock.getBoundingClientRect();
-          if (clientY > lastRect.bottom + 6) {
+          if (clientY > lastRect.bottom + 4) {
             isBelowLastBlock = true;
           }
         }
@@ -4109,8 +4243,10 @@
         if (isBelowLastBlock) {
           saveSnapshot(true);
           const fromY = lastRect ? lastRect.bottom : pRect.top + padTop;
-          const gap = Math.max(0, clientY - fromY);
-          const linesCount = Math.max(1, Math.min(30, Math.floor(gap / 26)));
+          const clampedY = pageBody ? Math.min(clientY, bodyRect.bottom - stepPx) : clientY;
+          const gap = Math.max(0, clampedY - fromY);
+          const maxAvailLines = pageBody ? Math.max(1, Math.floor(Math.max(stepPx, bodyRect.bottom - fromY - 6) / stepPx)) : 42;
+          const linesCount = Math.max(1, Math.min(maxAvailLines, Math.floor(gap / stepPx) + 1));
 
           for (let i = 0; i < linesCount - 1; i++) {
             const emptyP = document.createElement('p');
@@ -4125,19 +4261,12 @@
           }
           page.appendChild(targetP);
 
-          const r = document.createRange();
-          r.setStart(targetP, 0);
-          r.collapse(true);
-          const s = window.getSelection();
-          if (s) {
-            s.removeAllRanges();
-            s.addRange(r);
-            savedSelection = r.cloneRange();
+          if (isDocxActive()) {
+            const keepWsTop = getDocxWorkspace()?.scrollTop ?? null;
+            window.DocEditor?.repaginate?.();
+            if (keepWsTop !== null && getDocxWorkspace()) getDocxWorkspace().scrollTop = keepWsTop;
           }
-          editor.focus();
-          try { targetP.focus(); } catch (_) {}
-          focusEditor(true);
-          try { targetP.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (_) {}
+          focusFlowNoJump(targetP);
           notifyChange();
           saveSnapshot(true);
           return;
@@ -4163,9 +4292,13 @@
             s.addRange(directRange);
             savedSelection = directRange.cloneRange();
           }
-          editor.focus();
-          focusEditor(true);
-          notifyChange();
+          if (isDocxActive() && page.classList?.contains('doc-flow')) {
+            window.DocEditor?.setActiveFlow?.(page);
+            window.DocEditor?.focus?.(page);
+          } else {
+            try { editor.focus({ preventScroll: true }); } catch (_) { editor.focus(); }
+            focusEditor(true);
+          }
           return;
         }
 
@@ -4177,30 +4310,76 @@
           fallbackP.style.marginLeft = indent + 'px';
         }
         page.appendChild(fallbackP);
-        const r = document.createRange();
-        r.setStart(fallbackP, 0);
-        r.collapse(true);
-        const s = window.getSelection();
-        if (s) {
-          s.removeAllRanges();
-          s.addRange(r);
-          savedSelection = r.cloneRange();
+        if (isDocxActive()) {
+          const keepWsTop = getDocxWorkspace()?.scrollTop ?? null;
+          window.DocEditor?.repaginate?.();
+          if (keepWsTop !== null && getDocxWorkspace()) getDocxWorkspace().scrollTop = keepWsTop;
         }
-        editor.focus();
-        try { fallbackP.focus(); } catch (_) {}
-        focusEditor(true);
+        focusFlowNoJump(fallbackP);
         notifyChange();
         saveSnapshot(true);
       }
 
+      let lastTouchDblTapAt = 0;
+
       // Laptop / Mouse Double-Click listener
       const onDblClick = (e) => {
-        if (e.target && e.target.closest('.excel-spreadsheet-container, .excel-grid-table, .quick-tools, .ribbon-container, .topbar, .tab-bar')) return;
+        if (Date.now() - lastTouchDblTapAt < 500) {
+          e.preventDefault();
+          return;
+        }
+        if (e.target && e.target.closest('.excel-spreadsheet-container, .excel-grid-table, .quick-tools, .ribbon-container, .topbar, .tab-bar, .hf-area')) return;
         e.preventDefault();
         performClickAndType(e.clientX, e.clientY, e.target, false);
       };
       if (wrap) wrap.addEventListener('dblclick', onDblClick);
       else editor.addEventListener('dblclick', onDblClick);
+      const docxWsClickType = getDocxWorkspace();
+      if (docxWsClickType && !docxWsClickType._dfDblClickBound) {
+        docxWsClickType._dfDblClickBound = true;
+        docxWsClickType.addEventListener('dblclick', e => { if (isDocxActive()) onDblClick(e); });
+
+        // DOCX Single-Click Anywhere-To-Write: clicking empty space, page margin, or below last line places caret there without jumping
+        let wsPtrDownX = 0;
+        let wsPtrDownY = 0;
+        docxWsClickType.addEventListener('pointerdown', e => {
+          wsPtrDownX = e.clientX;
+          wsPtrDownY = e.clientY;
+        });
+        docxWsClickType.addEventListener('click', e => {
+          if (!isDocxActive() || document.body.classList.contains('reading-mode') || window.DocFlow.currentMode !== 'edit') return;
+          if (Date.now() - lastTouchDblTapAt < 500) return;
+          if (Math.hypot(e.clientX - wsPtrDownX, e.clientY - wsPtrDownY) > 6) return;
+          const sel = window.getSelection();
+          if (sel && !sel.isCollapsed) return;
+          const target = e.target;
+          if (!target || target.closest('a, button, input, select, textarea, .hf-area, .df-img-toolbar, .df-resize-handle, .df-img-move-handle, .df-line-plus-btn, .df-line-popover, .df-table-corner-handle, .doc-note-close-btn, .doc-shape-text-editor')) return;
+          const docPage = target.closest('.page');
+          if (!docPage) return;
+          const flow = docPage.querySelector('.doc-flow');
+          if (!flow) return;
+          window.DocEditor?.setActiveFlow?.(flow);
+          if (!flow.contains(target)) {
+            performClickAndType(e.clientX, e.clientY, target, false);
+            return;
+          }
+          const blocks = Array.from(flow.querySelectorAll(':scope > p, :scope > div:not(.doc-page-break), :scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > h5, :scope > h6, :scope > ul, :scope > ol, :scope > table, :scope > blockquote, :scope > section, :scope > img, :scope > .doc-shape-container, :scope > .doc-chart-container'));
+          const isEmpty = blocks.length === 0 || (flow.textContent.trim() === '' && !flow.querySelector('img, .doc-shape-container, .doc-chart-container, table'));
+          if (isEmpty) {
+            const pRect = flow.getBoundingClientRect();
+            const firstBlock = blocks[0];
+            const firstBottom = firstBlock ? firstBlock.getBoundingClientRect().bottom : pRect.top + 28;
+            if (e.clientY > firstBottom + 8 || Math.abs(e.clientX - pRect.left) > 36) {
+              performClickAndType(e.clientX, e.clientY, target, false);
+            }
+            return;
+          }
+          const lastRect = blocks[blocks.length - 1].getBoundingClientRect();
+          if (e.clientY > lastRect.bottom + 6) {
+            performClickAndType(e.clientX, e.clientY, target, false);
+          }
+        });
+      }
 
       // Mobile / Touchscreen Double-Tap listener (Robust gesture detection on capacitive touchscreens)
       let lastTapTime = 0;
@@ -4238,10 +4417,12 @@
         if (document.querySelector('.excel-spreadsheet-container') || (target && target.closest('.excel-spreadsheet-container, .excel-grid-table'))) return;
 
         // UI controls protected (ribbon, tabs, topbar, modals)
-        if (target && target.closest('.quick-tools, .ribbon-container, .topbar, .tab-bar, .context-menu, .modal, .df-dialog')) return;
+        if (target && target.closest('.quick-tools, .ribbon-container, .topbar, .tab-bar, .context-menu, .modal, .df-dialog, .hf-area')) return;
 
-        // Verify touch occurred inside editorWrap or editor or active image handles
-        const isInsideEditor = wrap && (wrap.contains(target) || target === wrap);
+        // Verify touch occurred inside editorWrap, DOCX workspace, or active image handles
+        const docxWsTouch = getDocxWorkspace();
+        const isInsideEditor = (wrap && (wrap.contains(target) || target === wrap)) ||
+          (isDocxActive() && docxWsTouch && (docxWsTouch.contains(target) || target === docxWsTouch));
         const isVisualHandle = target && target.closest('.df-resize-handle, .df-img-toolbar, .df-img-move-handle');
         if (!isInsideEditor && !isVisualHandle) return;
 
@@ -4252,13 +4433,15 @@
         if (timeDiff >= 30 && timeDiff <= 650 && dist <= 75) {
           // Double-tap successfully detected on mobile!
           lastTapTime = 0;
+          lastTouchDblTapAt = now;
+          if (e.cancelable) e.preventDefault();
           performClickAndType(touch.clientX, touch.clientY, target, true);
         } else {
           lastTapTime = now;
           lastTapX = touch.clientX;
           lastTapY = touch.clientY;
         }
-      }, { passive: true });
+      }, { passive: false });
     }
 
     // Universal focus protection: prevent clicking ribbon/toolbar buttons/popovers/steppers from stealing editor focus on desktop, while preventing auto keyboard opening on mobile (Issue 2)
@@ -4306,16 +4489,16 @@
 
     // Continuous Caret & Selection Tracking (Issue 2 & Issue 7)
     document.addEventListener('selectionchange', () => {
-      if (window.DocFlow.currentMode === 'edit' && editor && editor.contains(window.getSelection()?.anchorNode)) {
+      if (window.DocFlow.currentMode === 'edit' && isNodeInActiveDoc(window.getSelection()?.anchorNode)) {
         saveSelection();
       }
     });
 
     // Capture selection on mousedown before focus leaves editor for any button, popover, or container
     document.addEventListener('mousedown', () => {
-      if (window.DocFlow?.currentMode === 'edit' && editor) {
+      if (window.DocFlow?.currentMode === 'edit') {
         const sel = window.getSelection();
-        if (sel && sel.rangeCount > 0 && editor.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+        if (sel && sel.rangeCount > 0 && isNodeInActiveDoc(sel.getRangeAt(0).commonAncestorContainer)) {
           saveSelection();
         }
       }
@@ -4464,18 +4647,20 @@
       }
     });
 
-    editor.addEventListener('mouseup', () => {
+    const handleDocMouseUp = () => {
       saveSelection();
       applyFormatPainterToSelection();
       updateToolbarState();
       updateCursorPos();
-    });
+    };
+    editor.addEventListener('mouseup', handleDocMouseUp);
 
-    editor.addEventListener('keyup', () => {
+    const handleDocKeyUp = () => {
       saveSelection();
       updateToolbarState();
       updateCursorPos();
-    });
+    };
+    editor.addEventListener('keyup', handleDocKeyUp);
 
     editor.addEventListener('mousedown', e => {
       if (!e.target.closest('td, th, table')) {
@@ -4483,30 +4668,41 @@
       }
     });
 
-    editor.addEventListener('click', e => {
+    const handleDocClick = e => {
       updateCursorPos();
       if (!e.target.closest('td, th, table')) {
         window._activeExcelCell = null;
       }
       const link = e.target.closest('a');
-      if (link && editor.contains(link)) {
+      if (link && isNodeInActiveDoc(link)) {
         const href = link.getAttribute('href');
-        if (href) {
+        if (href !== null) {
+          e.preventDefault();
           showLinkBubble(link, href);
-          // If clicked in read-only mode or with Ctrl/Cmd key: redirect immediately
-          if (e.ctrlKey || e.metaKey || window.DocFlow.currentMode !== 'edit') {
-            e.preventDefault();
+          // If clicked in read-only mode or with Ctrl/Cmd key: open external link safely without reloading current app
+          if ((e.ctrlKey || e.metaKey || window.DocFlow.currentMode !== 'edit' || document.body.classList.contains('reading-mode')) &&
+              href && !href.startsWith('#') && !/^\s*javascript:/i.test(href)) {
             window.open(href, '_blank', 'noopener,noreferrer');
           }
         }
       } else if (!e.target.closest('.df-link-bubble')) {
         removeLinkBubble();
       }
-    });
+    };
+    editor.addEventListener('click', handleDocClick);
+
+    const docxWsInit = getDocxWorkspace();
+    if (docxWsInit && !docxWsInit._dfEditorBound) {
+      docxWsInit._dfEditorBound = true;
+      docxWsInit.addEventListener('mouseup', () => { if (isDocxActive()) handleDocMouseUp(); });
+      docxWsInit.addEventListener('keyup', () => { if (isDocxActive()) handleDocKeyUp(); });
+      docxWsInit.addEventListener('click', e => { if (isDocxActive()) handleDocClick(e); });
+    }
 
     // Tab key inserts 4 non-breaking spaces & Contextual Ctrl+A (Issue 5)
     editor.addEventListener('keydown', e => {
       if (e.key === 'Tab') {
+        if (document.body.classList.contains('reading-mode') || window.DocFlow.currentMode !== 'edit') return;
         e.preventDefault();
         insertHtmlAtCursor('&nbsp;&nbsp;&nbsp;&nbsp;');
       } else if ((e.ctrlKey || e.metaKey) && (e.key === 'a' || e.key === 'A')) {
@@ -4538,6 +4734,60 @@
           }
           return;
         }
+        // PowerPoint slides: Ctrl+A must select all slide card contents without leaving the card or selecting the card itself
+        const isPptDeck = document.body.classList.contains('slide-deck-mode') ||
+          !!e.target.closest?.('.pptx-slide-card, .pptx-slide-wrapper');
+        if (isPptDeck) {
+          const speakerNotes = e.target.closest?.('.slide-speaker-notes');
+          if (speakerNotes) {
+            const notesContent = speakerNotes.querySelector('.slide-speaker-notes-content') || speakerNotes;
+            e.preventDefault();
+            e.stopPropagation();
+            const range = document.createRange();
+            range.selectNodeContents(notesContent);
+            const s = window.getSelection();
+            if (s) {
+              s.removeAllRanges();
+              s.addRange(range);
+            }
+            return;
+          }
+          if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+
+          const s = window.getSelection();
+          let selNode = s && s.rangeCount ? s.getRangeAt(0).commonAncestorContainer : null;
+          if (selNode && selNode.nodeType === Node.TEXT_NODE) selNode = selNode.parentElement;
+          const activeSlideWrap = e.target.closest?.('.pptx-slide-wrapper') ||
+            selNode?.closest?.('.pptx-slide-wrapper') ||
+            editor.querySelector('.pptx-slide-wrapper.active-slide') ||
+            editor.querySelector('.pptx-slide-wrapper');
+          const targetCard = e.target.closest?.('.pptx-slide-card') ||
+            selNode?.closest?.('.pptx-slide-card') ||
+            activeSlideWrap?.querySelector?.('.pptx-slide-card') ||
+            editor.querySelector('.pptx-slide-card');
+
+          if (targetCard) {
+            e.preventDefault();
+            e.stopPropagation();
+            window.DocFlow?.ImageManager?.deselectImage?.();
+            window.DocFlow?.ImageManager?.deselectLine?.();
+            if (targetCard.childNodes.length === 0) {
+              const emptyP = document.createElement('p');
+              emptyP.innerHTML = '<br>';
+              targetCard.appendChild(emptyP);
+            }
+            try { targetCard.focus({ preventScroll: true }); } catch (_) {}
+            const range = document.createRange();
+            range.selectNodeContents(targetCard);
+            if (s) {
+              s.removeAllRanges();
+              s.addRange(range);
+              savedSelection = range.cloneRange();
+            }
+            return;
+          }
+        }
+
         const sel = window.getSelection();
         if (sel && sel.rangeCount) {
           let node = sel.getRangeAt(0).commonAncestorContainer;
@@ -4694,7 +4944,7 @@
 
     let isSelectingText = false;
     document.addEventListener('pointerdown', e => {
-      if (editor && editor.contains(e.target)) isSelectingText = true;
+      if (isNodeInActiveDoc(e.target) || (editor && editor.contains(e.target))) isSelectingText = true;
     }, { capture: true, passive: true });
     document.addEventListener('pointerup', () => { isSelectingText = false; }, { capture: true, passive: true });
     document.addEventListener('pointercancel', () => { isSelectingText = false; }, { capture: true, passive: true });
@@ -4710,7 +4960,7 @@
           savedSelection = sel.getRangeAt(0).cloneRange();
           let node = sel.getRangeAt(0).commonAncestorContainer;
           if (node.nodeType === Node.TEXT_NODE) node = node.parentElement;
-          const tbl = node ? node.closest?.('table.doc-table, #editor table:not(.excel-grid-table)') : null;
+          const tbl = node ? node.closest?.('table.doc-table, #editor table:not(.excel-grid-table), #workspace .doc-flow table:not(.excel-grid-table)') : null;
           if (tbl && !tbl.closest('.excel-spreadsheet-container')) {
             activeTable = tbl;
             positionTableHandles(tbl);

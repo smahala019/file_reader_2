@@ -3497,10 +3497,44 @@ body.slide-deck-mode .editor-wrap {
   }
 }
 
-/* Reading Mode: Non-editable distraction-free view (Item 4) */
-body.reading-mode #editor {
+/* Reading Mode: Non-editable distraction-free view (Item 4 + m.txt Read Mode lock) */
+body.reading-mode #editor,
+body.reading-mode #wordpageApp .doc-flow,
+body.reading-mode #wordpageApp .hf-area,
+body.reading-mode .pptx-slide-card,
+body.reading-mode .pptx-slide-card *,
+body.reading-mode .excel-grid-table td,
+body.reading-mode .doc-note-body,
+body.reading-mode .doc-note-title,
+body.reading-mode .doc-shape-text-editor {
   user-select: text !important;
   caret-color: transparent !important;
+}
+
+body.reading-mode .slide-quick-action-bar,
+body.reading-mode .slide-plus-action-btn,
+body.reading-mode .slide-plus-menu,
+body.reading-mode .pptx-sidebar-add-wrap,
+body.reading-mode #pptxSidebarAddBtn,
+body.reading-mode #pptxSidebarAddPopover,
+body.reading-mode .pptx-thumbnail-delete-btn,
+body.reading-mode .df-img-toolbar,
+body.reading-mode .df-resize-handle,
+body.reading-mode .df-img-move-handle,
+body.reading-mode .df-line-move-handle,
+body.reading-mode .df-line-resize-handle,
+body.reading-mode .df-line-plus-btn,
+body.reading-mode .df-line-popover,
+body.reading-mode .df-table-corner-handle,
+body.reading-mode .df-table-move-handle,
+body.reading-mode .df-table-delete-btn,
+body.reading-mode .doc-note-close-btn,
+body.reading-mode .excel-note-close-btn,
+body.reading-mode .doc-note-header-color-btn,
+body.reading-mode .df-hf-delete-btn {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
 }
 
 /* Word (.docx/.doc) Real Footer Status Bar — Page, Words, Chars, Line & Col on left side */
