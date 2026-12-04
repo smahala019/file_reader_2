@@ -270,9 +270,27 @@
     }
   }
 
+  const isPdfExtensionActive = (customTab = null) => {
+    if (window.DocFlow?.isPdfExtensionDoc) {
+      return window.DocFlow.isPdfExtensionDoc(customTab);
+    }
+    const tab = customTab || window.DocFlow?.UI?.Tabs?.get(window.DocFlow?.UI?.Tabs?.activeId);
+    if (!tab) return false;
+    const name = (tab.name || '').toLowerCase();
+    const ft = (tab.fileType || tab.type || '').toLowerCase();
+    return name.endsWith('.pdf') || ft === 'pdf' || tab.mode === 'view' || !!tab.pdfDoc;
+  };
+
+  function requirePdfDocument(msg = 'Open a PDF (.pdf) document first') {
+    if (isPdfExtensionActive()) return true;
+    showToast(msg, 'warning');
+    return false;
+  }
+
   // Setup PDF Controls
   function setupPdfControls() {
     $('#pdfPrev')?.addEventListener('click', () => {
+      if (!requirePdfDocument('Open a PDF (.pdf) document first')) return;
       if (pdfCurrentPage > 1) {
         pdfCurrentPage--;
         updatePdfControls();
@@ -281,6 +299,7 @@
     });
 
     $('#pdfNext')?.addEventListener('click', () => {
+      if (!requirePdfDocument('Open a PDF (.pdf) document first')) return;
       if (pdfCurrentPage < pdfTotalPages) {
         pdfCurrentPage++;
         updatePdfControls();
@@ -289,6 +308,7 @@
     });
 
     $('#pdfRibbonPrevBtn')?.addEventListener('click', () => {
+      if (!requirePdfDocument('Open a PDF (.pdf) document first to navigate PDF pages')) return;
       if (pdfCurrentPage > 1) {
         pdfCurrentPage--;
         updatePdfControls();
@@ -297,6 +317,7 @@
     });
 
     $('#pdfRibbonNextBtn')?.addEventListener('click', () => {
+      if (!requirePdfDocument('Open a PDF (.pdf) document first to navigate PDF pages')) return;
       if (pdfCurrentPage < pdfTotalPages) {
         pdfCurrentPage++;
         updatePdfControls();
@@ -304,10 +325,17 @@
       }
     });
 
-    $('#pdfRibbonFirstPageBtn')?.addEventListener('click', () => jumpToPage(1));
-    $('#pdfRibbonLastPageBtn')?.addEventListener('click', () => jumpToPage(pdfTotalPages));
+    $('#pdfRibbonFirstPageBtn')?.addEventListener('click', () => {
+      if (!requirePdfDocument('Open a PDF (.pdf) document first to navigate PDF pages')) return;
+      jumpToPage(1);
+    });
+    $('#pdfRibbonLastPageBtn')?.addEventListener('click', () => {
+      if (!requirePdfDocument('Open a PDF (.pdf) document first to navigate PDF pages')) return;
+      jumpToPage(pdfTotalPages);
+    });
 
     $('#pdfRibbonPageJumpBtn')?.addEventListener('click', () => {
+      if (!requirePdfDocument('Open a PDF (.pdf) document first to jump between PDF pages')) return;
       window.DocFlow.UI?.showPromptModal?.({
         title: 'Jump to PDF Page',
         message: `Enter page number to jump to (1 - ${pdfTotalPages}):`,
@@ -344,14 +372,27 @@
     }
 
     // Extract Text & Images Buttons
-    $('#pdfExtractBtn')?.addEventListener('click', () => extractTextFromPdf(true));
-    $('#pdfRibbonExtractTextBtn')?.addEventListener('click', () => extractTextFromPdf(false));
-    $('#pdfRibbonExtractAllBtn')?.addEventListener('click', () => extractTextFromPdf(true));
-    $('#pdfQuickExtractAllBtn')?.addEventListener('click', () => extractTextFromPdf(true));
+    $('#pdfExtractBtn')?.addEventListener('click', () => {
+      if (!requirePdfDocument('Open a PDF (.pdf) document first to extract content')) return;
+      extractTextFromPdf(true);
+    });
+    $('#pdfRibbonExtractTextBtn')?.addEventListener('click', () => {
+      if (!requirePdfDocument('Open a PDF (.pdf) document first to extract text')) return;
+      extractTextFromPdf(false);
+    });
+    $('#pdfRibbonExtractAllBtn')?.addEventListener('click', () => {
+      if (!requirePdfDocument('Open a PDF (.pdf) document first to extract content')) return;
+      extractTextFromPdf(true);
+    });
+    $('#pdfQuickExtractAllBtn')?.addEventListener('click', () => {
+      if (!requirePdfDocument('Open a PDF (.pdf) document first to extract content')) return;
+      extractTextFromPdf(true);
+    });
 
-    // Rotate PDF 90° Clockwise (Issue 5.3: Works on both PDF view and extracted PDF documents)
+    // Rotate PDF 90° Clockwise (PDF documents only)
     let extractedPdfRotation = 0;
     const rotatePdfAction = () => {
+      if (!requirePdfDocument('Open a PDF (.pdf) document first to rotate PDF pages')) return;
       if (pdfDoc && window.DocFlow.currentMode === 'view') {
         pdfRotation = (pdfRotation + 90) % 360;
         buildPdfPlaceholders();
@@ -381,17 +422,18 @@
           ed.style.transformOrigin = 'center center';
           ed.style.transition = 'transform 0.25s ease';
         }
-        showToast(`Extracted document rotated to ${extractedPdfRotation}°`, 'success');
+        showToast(`PDF rotated to ${extractedPdfRotation}°`, 'success');
         return;
       }
 
-      showToast('Open a PDF or document first', 'info');
+      showToast('Open a PDF (.pdf) document first', 'warning');
     };
     $('#pdfRibbonRotateBtn')?.addEventListener('click', rotatePdfAction);
     $('#pdfQuickRotateBtn')?.addEventListener('click', rotatePdfAction);
 
-    // Night Mode / Invert View (Issue 5.3: Works on both PDF view and extracted PDF documents)
+    // Night Mode / Invert View (PDF documents only)
     const togglePdfNightAction = () => {
+      if (!requirePdfDocument('Open a PDF (.pdf) document first to toggle PDF Night Mode')) return;
       const wrap = $('#pdfWrap') || pdfWrap;
       const isPdfMode = window.DocFlow.currentMode === 'view' && !!pdfDoc;
       if (isPdfMode && wrap) {
@@ -400,27 +442,36 @@
         $('#pdfQuickInvertBtn')?.classList.toggle('active', isNight);
         showToast(`PDF Night Mode: ${isNight ? 'ON' : 'OFF'}`, 'info');
       } else {
-        const wrap = $('#editorWrap') || $('#editor');
-        if (wrap) {
-          const isNight = wrap.classList.toggle('pdf-night-mode');
+        const wrapEl = $('#editorWrap') || $('#editor');
+        if (wrapEl) {
+          const isNight = wrapEl.classList.toggle('pdf-night-mode');
           $('#pdfRibbonInvertBtn')?.classList.toggle('active', isNight);
           $('#pdfQuickInvertBtn')?.classList.toggle('active', isNight);
-          showToast(`Document Night Mode: ${isNight ? 'ON' : 'OFF'}`, 'info');
+          showToast(`PDF Night Mode: ${isNight ? 'ON' : 'OFF'}`, 'info');
         } else {
-          showToast('Open a PDF or document first', 'info');
+          showToast('Open a PDF (.pdf) document first', 'warning');
         }
       }
     };
     $('#pdfRibbonInvertBtn')?.addEventListener('click', togglePdfNightAction);
     $('#pdfQuickInvertBtn')?.addEventListener('click', togglePdfNightAction);
 
-    // Create PDF from Images
-    $('#pdfCreateFromImagesBtn')?.addEventListener('click', openCreatePdfFromImagesModal);
+    // Create PDF from Images (PDF menu-bar restricted to active .pdf; Welcome screen button stays available)
+    $('#pdfCreateFromImagesBtn')?.addEventListener('click', () => {
+      if (!requirePdfDocument('Open a PDF (.pdf) document first to use PDF Tools')) return;
+      openCreatePdfFromImagesModal();
+    });
     $('#emptyCreatePdfImagesBtn')?.addEventListener('click', openCreatePdfFromImagesModal);
-    $('#pdfQuickCreateImgBtn')?.addEventListener('click', openCreatePdfFromImagesModal);
+    $('#pdfQuickCreateImgBtn')?.addEventListener('click', () => {
+      if (!requirePdfDocument('Open a PDF (.pdf) document first to use PDF Tools')) return;
+      openCreatePdfFromImagesModal();
+    });
 
-    // Merge PDFs
-    $('#pdfRibbonMergeModalBtn')?.addEventListener('click', openMergeModal);
+    // Merge PDFs (PDF menu-bar restricted to active .pdf)
+    $('#pdfRibbonMergeModalBtn')?.addEventListener('click', () => {
+      if (!requirePdfDocument('Open a PDF (.pdf) document first to use PDF Tools')) return;
+      openMergeModal();
+    });
   }
 
   // Extract Text & Embedded Images from PDF into Editable Rich Mode Document (Preserves all fonts, colors, layout, spacing, and design elements)
@@ -1146,9 +1197,9 @@
   }
 
 
-  // Ensure PDF binary buffer is available, generating on the fly if user is in an extracted or created doc
+  // Ensure PDF binary buffer is available strictly for active PDF documents
   async function ensureTabPdfData(tab) {
-    if (!tab) return null;
+    if (!tab || !isPdfExtensionActive(tab)) return null;
     if (tab.pdfData) return tab.pdfData;
     const editor = $('#editor');
     if (editor && window.jspdf) {
@@ -1319,11 +1370,11 @@
   function setupPdfMetadata() {
     $('#pdfMetadataBtn')?.addEventListener('click', async () => {
       const activeTab = window.DocFlow.UI.Tabs.get(window.DocFlow.UI.Tabs.activeId);
-      const curDoc = activeTab?.pdfDoc || pdfDoc;
-      if (!activeTab) {
-        showToast('Open a document or PDF first to view properties', 'warning');
+      if (!activeTab || !isPdfExtensionActive(activeTab)) {
+        showToast('Open a PDF (.pdf) document first to view PDF properties', 'warning');
         return;
       }
+      const curDoc = activeTab?.pdfDoc || pdfDoc;
       try {
         let meta = null;
         let info = {};

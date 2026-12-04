@@ -3160,6 +3160,256 @@
     return false;
   }
 
+  function isExcelExtensionDoc(customTab = null) {
+    const activeTab = customTab || window.DocFlow?.UI?.Tabs?.get(window.DocFlow?.UI?.Tabs?.activeId);
+    if (!activeTab) return false;
+    const name = (activeTab.name || '').toLowerCase();
+    const fileType = (activeTab.fileType || '').toLowerCase();
+    const type = (activeTab.type || '').toLowerCase();
+
+    if (
+      name.endsWith('.xlsx') || name.endsWith('.xls') || name.endsWith('.csv') ||
+      fileType === 'xlsx' || fileType === 'xls' || fileType === 'csv' || fileType === 'excel' ||
+      type === 'xlsx' || type === 'xls' || type === 'csv' || type === 'excel'
+    ) {
+      return true;
+    }
+
+    if (
+      name.endsWith('.docx') || name.endsWith('.doc') || fileType === 'docx' || fileType === 'doc' || type === 'docx' || type === 'doc' ||
+      name.endsWith('.pptx') || name.endsWith('.ppt') || fileType === 'pptx' || fileType === 'ppt' || type === 'pptx' || type === 'ppt' || type === 'powerpoint' ||
+      name.endsWith('.pdf') || fileType === 'pdf' || type === 'pdf' ||
+      name.endsWith('.txt') || fileType === 'txt' ||
+      name.endsWith('.html') || name.endsWith('.htm') || fileType === 'html' ||
+      name.endsWith('.md') || name.endsWith('.markdown') || fileType === 'md'
+    ) {
+      return false;
+    }
+
+    return !!document.querySelector('.excel-spreadsheet-container .excel-grid-table');
+  }
+
+  function isPdfExtensionDoc(customTab = null) {
+    const activeTab = customTab || window.DocFlow?.UI?.Tabs?.get(window.DocFlow?.UI?.Tabs?.activeId);
+    if (!activeTab) return false;
+    const name = (activeTab.name || '').toLowerCase();
+    const fileType = (activeTab.fileType || '').toLowerCase();
+    const type = (activeTab.type || '').toLowerCase();
+
+    if (
+      name.endsWith('.docx') || name.endsWith('.doc') || fileType === 'docx' || fileType === 'doc' || type === 'docx' || type === 'doc' ||
+      name.endsWith('.pptx') || name.endsWith('.ppt') || fileType === 'pptx' || fileType === 'ppt' || type === 'pptx' || type === 'ppt' || type === 'powerpoint' ||
+      name.endsWith('.xlsx') || name.endsWith('.xls') || name.endsWith('.csv') || fileType === 'xlsx' || fileType === 'xls' || fileType === 'csv' || fileType === 'excel' ||
+      name.endsWith('.txt') || fileType === 'txt' ||
+      name.endsWith('.html') || name.endsWith('.htm') || fileType === 'html' ||
+      name.endsWith('.md') || name.endsWith('.markdown') || fileType === 'md'
+    ) {
+      return false;
+    }
+
+    return (
+      name.endsWith('.pdf') ||
+      fileType === 'pdf' ||
+      type === 'pdf' ||
+      activeTab.mode === 'view' ||
+      !!activeTab.pdfDoc
+    );
+  }
+
+  function requireLayoutFeatureAllowed(feature = 'general') {
+    if (isPptxDocument()) {
+      showToast('Margins, Page Size, Columns, Header & Footer, and Page Color are not available for PowerPoint (.ppt/.pptx) files', 'warning');
+      return false;
+    }
+    if (isPdfExtensionDoc()) {
+      showToast('Margins, Page Size, Columns, Header & Footer, and Page Color are not available for PDF (.pdf) files', 'warning');
+      return false;
+    }
+    if (isExcelExtensionDoc() && (feature === 'header-footer' || feature === 'columns')) {
+      showToast(`${feature === 'columns' ? 'Columns' : 'Header & Footer'} are not available on Excel spreadsheets`, 'warning');
+      return false;
+    }
+    return true;
+  }
+
+  function requirePptxExtensionAction() {
+    if (!isPptxDocument()) {
+      showToast('Open a PowerPoint (.ppt/.pptx) presentation first to use PPT tools', 'warning');
+      return false;
+    }
+    return true;
+  }
+
+  function requireExcelExtensionAction() {
+    if (!isExcelExtensionDoc()) {
+      showToast('Open an Excel (.xlsx/.xls/.csv) spreadsheet first to use this tool', 'warning');
+      return false;
+    }
+    return true;
+  }
+
+  // Unified PPT Slide Free-Arrangement Helpers (eliminates flex gaps & overlapping drops)
+  function dragPptSlideElementTo(card, el, targetLeft, targetTop) {
+    if (!card || !el) return;
+    if (getComputedStyle(card).position === 'static') {
+      card.style.position = 'relative';
+    }
+    if (!card.contains(el)) {
+      card.appendChild(el);
+    }
+    if (getComputedStyle(el).position !== 'absolute') {
+      const cRect = card.getBoundingClientRect();
+      const eRect = el.getBoundingClientRect();
+      if (!el.style.width || el.style.width === '100%') {
+        const clampedW = Math.min(Math.max(120, Math.round(eRect.width || 240)), Math.max(120, card.clientWidth - 28));
+        el.style.width = clampedW + 'px';
+      }
+      el.style.position = 'absolute';
+      el.style.left = Math.round(eRect.left - cRect.left) + 'px';
+      el.style.top = Math.round(eRect.top - cRect.top) + 'px';
+    }
+    el.style.setProperty('margin', '0', 'important');
+    el.style.float = 'none';
+    if (el.dataset) {
+      el.dataset.wrap = 'slide-free';
+      delete el.dataset.align;
+    }
+
+    const cardW = card.clientWidth || card.offsetWidth || 780;
+    const cardH = card.clientHeight || card.offsetHeight || 480;
+    const elW = (el.offsetWidth > 8 ? el.offsetWidth : parseFloat(el.style.width)) || 120;
+    const elH = (el.offsetHeight > 8 ? el.offsetHeight : parseFloat(el.style.height)) || (el.tagName === 'IMG' ? 160 : 60);
+
+    const minPad = 6;
+    const maxLeft = Math.max(minPad, cardW - elW - minPad);
+    const maxTop = Math.max(minPad, cardH - elH - minPad);
+    const left = Math.round(Math.max(minPad, Math.min(maxLeft, targetLeft)));
+    const top = Math.round(Math.max(minPad, Math.min(maxTop, targetTop)));
+
+    el.style.position = 'absolute';
+    el.style.left = left + 'px';
+    el.style.top = top + 'px';
+    if (!el.style.zIndex || parseInt(el.style.zIndex, 10) < 10) {
+      el.style.zIndex = '15';
+    }
+    return { left, top };
+  }
+
+  function placePptSlideElement(card, el, opts = {}) {
+    if (!card || !el) return;
+    card.querySelector('.slide-placeholder-text')?.remove();
+    if (getComputedStyle(card).position === 'static') {
+      card.style.position = 'relative';
+    }
+
+    // Remove stray empty spacer paragraphs/text nodes that create dead vertical gaps
+    Array.from(card.childNodes).forEach(node => {
+      if (node.nodeType === Node.TEXT_NODE && /^[\s\u00A0]*$/.test(node.textContent || '')) {
+        node.remove();
+      } else if (
+        node.nodeType === Node.ELEMENT_NODE &&
+        node !== el &&
+        node.tagName === 'P' &&
+        (node.textContent || '').trim() === '' &&
+        node.children.length <= 1 &&
+        (!node.firstElementChild || node.firstElementChild.tagName === 'BR')
+      ) {
+        if (card.children.length > 0) node.remove();
+      }
+    });
+
+    const cardW = card.clientWidth || card.offsetWidth || 780;
+    const cardH = card.clientHeight || card.offsetHeight || 480;
+    const pad = 20;
+
+    el.style.setProperty('margin', '0', 'important');
+    el.style.float = 'none';
+    el.style.position = 'absolute';
+    if (el.dataset) {
+      el.dataset.wrap = 'slide-free';
+      delete el.dataset.align;
+    }
+
+    if (!card.contains(el)) {
+      card.appendChild(el);
+    }
+
+    // Ensure element fits cleanly within slide bounds
+    const maxAllowW = Math.max(120, cardW - pad * 2);
+    const maxAllowH = Math.max(60, cardH - pad * 2);
+    if (opts.maxWidth && (!el.style.width || el.style.width === '100%')) {
+      el.style.width = Math.min(opts.maxWidth, maxAllowW) + 'px';
+    } else if (el.style.width === '100%') {
+      el.style.width = Math.min(opts.defaultW || 340, maxAllowW) + 'px';
+    }
+
+    const cRect = card.getBoundingClientRect();
+    const eRect = el.getBoundingClientRect();
+    const elW = Math.min(maxAllowW, Math.round((eRect.width > 8 ? eRect.width : parseFloat(el.style.width)) || opts.defaultW || 220));
+    const elH = Math.min(maxAllowH, Math.round((eRect.height > 8 ? eRect.height : parseFloat(el.style.height)) || opts.defaultH || (el.tagName === 'IMG' ? 160 : 100)));
+
+    // Highest z-index on slide so new elements layer cleanly
+    let maxZ = 10;
+    card.querySelectorAll('[style*="z-index"]').forEach(sib => {
+      if (sib !== el) {
+        const z = parseInt(sib.style.zIndex, 10);
+        if (!isNaN(z) && z > maxZ) maxZ = z;
+      }
+    });
+    el.style.zIndex = String(Math.min(90, maxZ + 1));
+
+    if (typeof opts.x === 'number' && typeof opts.y === 'number') {
+      return dragPptSlideElementTo(card, el, opts.x, opts.y);
+    }
+
+    // Collect occupied boxes of existing children relative to card (handles pre-decode images too)
+    const occupied = [];
+    Array.from(card.children).forEach(child => {
+      if (child === el || child.classList.contains('slide-placeholder-text') || child.classList.contains('slide-overflow-warning')) return;
+      const cr = child.getBoundingClientRect();
+      const cw = cr.width > 8 ? cr.width : (parseFloat(child.style.width) || (child.tagName === 'IMG' ? 220 : 160));
+      const ch = cr.height > 8 ? cr.height : (parseFloat(child.style.height) || (child.tagName === 'IMG' ? 160 : 80));
+      const cl = cr.width > 8 ? (cr.left - cRect.left) : (parseFloat(child.style.left) || pad);
+      const ct = cr.height > 8 ? (cr.top - cRect.top) : (parseFloat(child.style.top) || pad);
+      if (cw > 0 && ch > 0) {
+        occupied.push({
+          left: cl - 8,
+          top: ct - 8,
+          right: cl + cw + 8,
+          bottom: ct + ch + 8
+        });
+      }
+    });
+
+    const maxX = Math.max(pad, cardW - elW - pad);
+    const maxY = Math.max(pad, cardH - elH - pad);
+    let chosenX = pad;
+    let chosenY = pad;
+    let found = false;
+
+    for (let y = pad; y <= maxY && !found; y += 28) {
+      for (let x = pad; x <= maxX; x += 32) {
+        const overlaps = occupied.some(b =>
+          x < b.right && (x + elW) > b.left && y < b.bottom && (y + elH) > b.top
+        );
+        if (!overlaps) {
+          chosenX = x;
+          chosenY = y;
+          found = true;
+          break;
+        }
+      }
+    }
+
+    if (!found) {
+      const idx = Math.max(0, occupied.length);
+      chosenX = Math.min(maxX, pad + ((idx * 32) % Math.max(40, maxX - pad)));
+      chosenY = Math.min(maxY, pad + ((idx * 28) % Math.max(40, maxY - pad)));
+    }
+
+    return dragPptSlideElementTo(card, el, chosenX, chosenY);
+  }
+
   // PowerPoint Slide Deck Management & Sidebar (Issue 1 & 5)
   let currentActiveSlideIndex = 0;
 
@@ -3684,27 +3934,27 @@
     }
   }
 
-  function clearSlidePlaceholder(slideCard) {
+  function clearSlidePlaceholder(slideCard, autoCreateLine = false) {
     if (!slideCard) return;
     const hint = slideCard.querySelector('.slide-placeholder-text');
     if (hint) {
       hint.remove();
-      let targetBox = slideCard.querySelector('.slide-content-box, .pptx-slide-body, .slide-title-box, p[contenteditable="true"]');
-      if (!targetBox) {
-        targetBox = document.createElement('div');
-        targetBox.className = 'slide-content-box pptx-slide-body';
-        targetBox.contentEditable = 'true';
-        targetBox.style.cssText = 'min-height:48px;font-size:18px;color:inherit;outline:none;padding:8px 12px;margin:8px 0;box-sizing:border-box;';
-        targetBox.innerHTML = '<p><br></p>';
-        slideCard.appendChild(targetBox);
-      }
-      const sel = window.getSelection();
-      if (sel) {
-        const range = document.createRange();
-        range.selectNodeContents(targetBox);
-        range.collapse(false);
-        sel.removeAllRanges();
-        sel.addRange(range);
+      if (autoCreateLine) {
+        let targetEl = slideCard.querySelector('.slide-content-box, .pptx-slide-body, .slide-title-box, .ppt-free-text, p.ppt-flow-line');
+        if (!targetEl) {
+          targetEl = document.createElement('p');
+          targetEl.className = 'ppt-flow-line';
+          targetEl.innerHTML = '<br>';
+          slideCard.appendChild(targetEl);
+        }
+        const sel = window.getSelection();
+        if (sel) {
+          const range = document.createRange();
+          range.selectNodeContents(targetEl);
+          range.collapse(false);
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
       }
       window.DocFlow.Editor?.notifyChange();
     }
@@ -3749,66 +3999,43 @@
       }
     });
 
-    // Instant placeholder removal and editable text focus on any user interaction with slide cards (Issue 1.a)
+    // Instant placeholder removal and borderless editable text focus on slide interactions
     editor.addEventListener('pointerdown', e => {
       if (document.body.classList.contains('reading-mode')) return;
       if (isPptxDocument()) {
         const slideCard = e.target.closest('.pptx-slide-card');
         if (slideCard) {
-          clearSlidePlaceholder(slideCard);
+          clearSlidePlaceholder(slideCard, false);
 
           // If clicked inside an editable container or element, ensure contenteditable="true"
-          const editableBox = e.target.closest('.slide-nested-card, .slide-freeform-rect, .slide-content-box, .slide-title-box, .pptx-slide-title, .pptx-slide-body');
+          const editableBox = e.target.closest('.slide-nested-card, .slide-freeform-rect, .slide-content-box, .slide-title-box, .pptx-slide-title, .pptx-slide-body, .ppt-free-text');
           if (editableBox) {
             editableBox.contentEditable = 'true';
           }
-
-          // If clicked directly on the slide card background (not inside an existing editable text container or button)
-          if (e.target === slideCard || !e.target.closest('.slide-title-box, .slide-content-box, .pptx-slide-title, .pptx-slide-body, .slide-nested-card, .slide-freeform-rect, p, h1, h2, h3, h4, li, button, a')) {
-            let editableTarget = slideCard.querySelector('.slide-content-box, .pptx-slide-body, .slide-title-box, p[contenteditable="true"]');
-            if (!editableTarget) {
-              editableTarget = document.createElement('div');
-              editableTarget.className = 'slide-content-box pptx-slide-body';
-              editableTarget.contentEditable = 'true';
-              editableTarget.style.cssText = 'min-height:48px;font-size:18px;color:inherit;outline:none;padding:8px 12px;margin:8px 0;box-sizing:border-box;';
-              editableTarget.innerHTML = '<p><br></p>';
-              slideCard.appendChild(editableTarget);
-            }
-            editableTarget.focus();
-            const sel = window.getSelection();
-            if (sel) {
-              const range = document.createRange();
-              range.selectNodeContents(editableTarget);
-              range.collapse(false);
-              sel.removeAllRanges();
-              sel.addRange(range);
-            }
-          }
+          // Clicking/double-clicking on slide card canvas is positioned cleanly by DocEditor click-anywhere without creating a text box
           return;
         }
         if (e.target.closest('.slide-quick-action-bar') || e.target.closest('.slide-speaker-notes') || e.target.closest('#pptxSlideSidebar')) {
           return;
         }
-        // Clicked outside slide in PPT deck: smoothly position caret inside the active slide
+        // Clicked outside slide in PPT deck: smoothly position caret inside the active slide directly (no text box)
         const slides = Array.from(editor.querySelectorAll('.pptx-slide-wrapper'));
         const curSlide = slides[currentActiveSlideIndex] || slides[0];
         const targetCard = curSlide?.querySelector('.pptx-slide-card') || curSlide;
         if (targetCard) {
-          clearSlidePlaceholder(targetCard);
-          let targetBox = targetCard.querySelector('.slide-content-box, .pptx-slide-body, .slide-title-box, p[contenteditable="true"]');
-          if (!targetBox) {
-            targetBox = document.createElement('div');
-            targetBox.className = 'slide-content-box pptx-slide-body';
-            targetBox.contentEditable = 'true';
-            targetBox.style.cssText = 'min-height:48px;font-size:18px;color:inherit;outline:none;padding:8px 12px;margin:8px 0;box-sizing:border-box;';
-            targetBox.innerHTML = '<p><br></p>';
-            targetCard.appendChild(targetBox);
+          clearSlidePlaceholder(targetCard, true);
+          let targetEl = targetCard.querySelector('.slide-content-box, .pptx-slide-body, .slide-title-box, .ppt-free-text, p.ppt-flow-line');
+          if (!targetEl) {
+            targetEl = document.createElement('p');
+            targetEl.className = 'ppt-flow-line';
+            targetEl.innerHTML = '<br>';
+            targetCard.appendChild(targetEl);
           }
-          targetBox.focus();
+          targetCard.focus();
           const sel = window.getSelection();
           if (sel) {
             const range = document.createRange();
-            range.selectNodeContents(targetBox);
+            range.selectNodeContents(targetEl);
             range.collapse(false);
             sel.removeAllRanges();
             sel.addRange(range);
@@ -3817,77 +4044,11 @@
       }
     });
 
-    // Double-click any element, card, rectangle, or text area on a slide to start editing directly
-    editor.addEventListener('dblclick', e => {
-      if (document.body.classList.contains('reading-mode')) return;
-      if (!isPptxDocument()) return;
-      const slideCard = e.target.closest('.pptx-slide-card');
-      if (!slideCard) return;
-
-      clearSlidePlaceholder(slideCard);
-
-      const editableTarget = e.target.closest(
-        '.slide-nested-card, .slide-freeform-rect, .slide-title-box, .slide-content-box, .pptx-slide-title, .pptx-slide-body, p, h1, h2, h3, h4, h5, h6, li, blockquote'
-      );
-
-      if (editableTarget && editableTarget !== slideCard && !editableTarget.closest('.slide-quick-action-bar')) {
-        editableTarget.contentEditable = 'true';
-        editableTarget.focus();
-
-        const sel = window.getSelection();
-        if (sel) {
-          let range = null;
-          if (document.caretRangeFromPoint) {
-            range = document.caretRangeFromPoint(e.clientX, e.clientY);
-          } else if (document.caretPositionFromPoint) {
-            const pos = document.caretPositionFromPoint(e.clientX, e.clientY);
-            if (pos) {
-              range = document.createRange();
-              range.setStart(pos.offsetNode, pos.offset);
-              range.collapse(true);
-            }
-          }
-          if (!range) {
-            range = document.createRange();
-            range.selectNodeContents(editableTarget);
-            range.collapse(false);
-          }
-          sel.removeAllRanges();
-          sel.addRange(range);
-        }
-        window.DocFlow.Editor?.notifyChange?.();
-      } else if (e.target === slideCard || !e.target.closest('.slide-quick-action-bar')) {
-        let targetBox = slideCard.querySelector('.slide-content-box, .pptx-slide-body, .slide-title-box, p[contenteditable="true"]');
-        if (!targetBox) {
-          const sRect = slideCard.getBoundingClientRect();
-          const clickX = Math.max(24, Math.min(sRect.width - 200, Math.round(e.clientX - sRect.left)));
-          const clickY = Math.max(24, Math.min(sRect.height - 50, Math.round(e.clientY - sRect.top)));
-
-          targetBox = document.createElement('div');
-          targetBox.className = 'slide-content-box pptx-slide-body';
-          targetBox.contentEditable = 'true';
-          targetBox.style.cssText = `position:absolute;left:${clickX}px;top:${clickY}px;min-width:160px;min-height:36px;font-size:18px;color:inherit;outline:none;padding:6px 10px;margin:0;z-index:15;box-sizing:border-box;border:1.5px dashed var(--accent, #0284c7);border-radius:6px;`;
-          targetBox.innerHTML = '<p><br></p>';
-          slideCard.appendChild(targetBox);
-        }
-        targetBox.focus();
-        const sel = window.getSelection();
-        if (sel) {
-          const range = document.createRange();
-          range.selectNodeContents(targetBox);
-          range.collapse(false);
-          sel.removeAllRanges();
-          sel.addRange(range);
-        }
-        window.DocFlow.Editor?.notifyChange?.();
-      }
-    });
-
     editor.addEventListener('focusin', e => {
       if (document.body.classList.contains('reading-mode')) return;
       const slideCard = e.target.closest('.pptx-slide-card');
       if (slideCard) {
-        clearSlidePlaceholder(slideCard);
+        clearSlidePlaceholder(slideCard, false);
       }
     });
 
@@ -3908,21 +4069,19 @@
           const curSlide = slides[currentActiveSlideIndex] || slides[0];
           const targetCard = curSlide?.querySelector('.pptx-slide-card') || curSlide;
           if (targetCard) {
-            clearSlidePlaceholder(targetCard);
-            let targetBox = targetCard.querySelector('.slide-content-box, .pptx-slide-body, .slide-title-box, p[contenteditable="true"]');
-            if (!targetBox) {
-              targetBox = document.createElement('div');
-              targetBox.className = 'slide-content-box pptx-slide-body';
-              targetBox.contentEditable = 'true';
-              targetBox.style.cssText = 'min-height:48px;font-size:18px;color:inherit;outline:none;padding:8px 12px;margin:8px 0;';
-              targetBox.innerHTML = '<p><br></p>';
-              targetCard.appendChild(targetBox);
+            clearSlidePlaceholder(targetCard, true);
+            let targetEl = targetCard.querySelector('.slide-content-box, .pptx-slide-body, .slide-title-box, .ppt-free-text, p.ppt-flow-line');
+            if (!targetEl) {
+              targetEl = document.createElement('p');
+              targetEl.className = 'ppt-flow-line';
+              targetEl.innerHTML = '<br>';
+              targetCard.appendChild(targetEl);
             }
-            targetBox.focus();
+            targetCard.focus();
             const sel = window.getSelection();
             if (sel) {
               const range = document.createRange();
-              range.selectNodeContents(targetBox);
+              range.selectNodeContents(targetEl);
               range.collapse(false);
               sel.removeAllRanges();
               sel.addRange(range);
@@ -4234,17 +4393,8 @@
           const curSlide = slides[currentActiveSlideIndex] || slides[0];
           const targetCard = curSlide?.querySelector('.pptx-slide-card') || curSlide;
           if (targetCard) {
-            clearSlidePlaceholder(targetCard);
-            let targetBox = targetCard.querySelector('.slide-content-box, .pptx-slide-body, .slide-title-box, p[contenteditable="true"]');
-            if (!targetBox) {
-              targetBox = document.createElement('div');
-              targetBox.className = 'slide-content-box pptx-slide-body';
-              targetBox.contentEditable = 'true';
-              targetBox.style.cssText = 'min-height:48px;font-size:18px;color:inherit;outline:none;padding:8px 12px;margin:8px 0;';
-              targetBox.innerHTML = '<p><br></p>';
-              targetCard.appendChild(targetBox);
-            }
-            targetBox.focus();
+            clearSlidePlaceholder(targetCard, true);
+            targetCard.focus();
           }
         }
       }
@@ -4433,65 +4583,74 @@
       }
     });
 
-    // Freeform drag for slide content boxes extending beyond slide boundaries (Issue 1)
-    editor.addEventListener('mousedown', e => {
-      // Never interfere with double-clicks
-      if (e.detail >= 2) return;
+    // Freeform drag for ALL slide boxes/cards anywhere inside slide card without extra flex gaps
+    const startPptBoxDrag = (e, clientX, clientY, isTouch = false) => {
+      if (!isTouch && e.detail >= 2) return;
 
-      const box = e.target.closest('.slide-freeform-rect, .slide-nested-card');
+      const box = e.target.closest('.slide-freeform-rect, .slide-nested-card, .slide-title-box, .slide-content-box');
       if (!box || !editor.contains(box)) return;
+      const slideCard = box.closest('.pptx-slide-card');
+      if (!slideCard) return;
 
-      // If clicking inside editable text (paragraphs, headings, spans, links), do NOT drag - allow text editing & selection
-      const isText = e.target.closest('p, h1, h2, h3, h4, h5, h6, span, a, input, textarea');
-      if (isText && !e.altKey) return;
-
+      const isTextNodeClick = e.target.closest('p, h1, h2, h3, h4, h5, h6, li, span, a, input, textarea');
       const rect = box.getBoundingClientRect();
-      const isOuterBorder = (e.clientX - rect.left) <= 6 || (rect.right - e.clientX) <= 6 || (e.clientY - rect.top) <= 6 || (rect.bottom - e.clientY) <= 6;
-      if (!isOuterBorder && !e.altKey) return;
+      const borderRim = isTouch ? 14 : 9;
+      const isOuterBorder = (clientX - rect.left) <= borderRim || (rect.right - clientX) <= borderRim || (clientY - rect.top) <= borderRim || (rect.bottom - clientY) <= borderRim;
 
-      e.preventDefault();
+      // Allow drag via Alt+click, outer border rim, or directly on box container outside inner text lines
+      if (!e.altKey && !isOuterBorder && isTextNodeClick) return;
+      if (!e.altKey && !isOuterBorder) {
+        // Also avoid hijacking if clicking in blank area inside box to type text unless already near top/border
+        const clickNearHeaderEdge = (clientY - rect.top) <= 14;
+        if (!clickNearHeaderEdge) return;
+      }
+
+      if (e.cancelable) e.preventDefault();
       e.stopPropagation();
 
+      const cRect = slideCard.getBoundingClientRect();
+      // Lock width before converting relative flow box into free absolute positioning
+      if (getComputedStyle(box).position !== 'absolute') {
+        box.style.width = Math.min(Math.round(rect.width), Math.max(140, slideCard.clientWidth - 32)) + 'px';
+        box.style.position = 'absolute';
+        box.style.left = Math.round(rect.left - cRect.left) + 'px';
+        box.style.top = Math.round(rect.top - cRect.top) + 'px';
+        box.style.margin = '0';
+      }
+
       box.setAttribute('data-dragging', 'true');
-      const startX = e.clientX;
-      const startY = e.clientY;
+      const startX = clientX;
+      const startY = clientY;
       const startLeft = parseFloat(box.style.left) || 0;
       const startTop = parseFloat(box.style.top) || 0;
 
-      const slideCard = box.closest('.pptx-slide-card');
-      const slideRect = slideCard ? slideCard.getBoundingClientRect() : null;
-      const initialBoxRect = box.getBoundingClientRect();
-
-      const onMouseMove = ev => {
-        let dx = ev.clientX - startX;
-        let dy = ev.clientY - startY;
-
-        // Strictly clamp dragging within slide boundaries (Issue 1)
-        if (slideRect) {
-          const minDx = (slideRect.left + 14) - initialBoxRect.left;
-          const maxDx = (slideRect.right - 14) - initialBoxRect.right;
-          dx = Math.max(minDx, Math.min(maxDx, dx));
-
-          const minDy = (slideRect.top + 14) - initialBoxRect.top;
-          const maxDy = (slideRect.bottom - 14) - initialBoxRect.bottom;
-          dy = Math.max(minDy, Math.min(maxDy, dy));
-        }
-
-        box.style.position = 'relative';
-        box.style.left = `${startLeft + dx}px`;
-        box.style.top = `${startTop + dy}px`;
+      const onMove = ev => {
+        const cx = ev.touches && ev.touches[0] ? ev.touches[0].clientX : ev.clientX;
+        const cy = ev.touches && ev.touches[0] ? ev.touches[0].clientY : ev.clientY;
+        if (cx == null || cy == null) return;
+        dragPptSlideElementTo(slideCard, box, startLeft + (cx - startX), startTop + (cy - startY));
       };
 
-      const onMouseUp = () => {
+      const onEnd = () => {
         box.removeAttribute('data-dragging');
-        document.removeEventListener('mousemove', onMouseMove);
-        document.removeEventListener('mouseup', onMouseUp);
+        document.removeEventListener('mousemove', onMove);
+        document.removeEventListener('mouseup', onEnd);
+        document.removeEventListener('touchmove', onMove);
+        document.removeEventListener('touchend', onEnd);
         window.DocFlow.Editor?.notifyChange();
+        window.DocFlow.Editor?.saveSnapshot?.(true);
       };
 
-      document.addEventListener('mousemove', onMouseMove);
-      document.addEventListener('mouseup', onMouseUp);
-    });
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onEnd);
+      document.addEventListener('touchmove', onMove, { passive: true });
+      document.addEventListener('touchend', onEnd);
+    };
+
+    editor.addEventListener('mousedown', e => startPptBoxDrag(e, e.clientX, e.clientY, false));
+    editor.addEventListener('touchstart', e => {
+      if (e.touches && e.touches[0]) startPptBoxDrag(e, e.touches[0].clientX, e.touches[0].clientY, true);
+    }, { passive: false });
 
     // Collapsible mobile PowerPoint slide strip & keyboard-aware slide focus
     const setPptSidebarCollapsed = collapsed => {
@@ -4620,49 +4779,55 @@
     const shape = item.dataset.shape;
 
     if (action === 'textbox' || action === 'text') {
-      const textHtml = `<div class="slide-content-box pptx-slide-body" contenteditable="true" style="font-size:18px;color:var(--text-primary);min-height:36px;margin:12px 0;padding:6px 10px;outline:none;border:1.5px dashed var(--accent, #0284c7);border-radius:6px;"><p>Click to edit text...</p></div>`;
-      slideCard.insertAdjacentHTML('beforeend', textHtml);
-      const newBox = slideCard.querySelector('.slide-content-box:last-of-type');
-      if (newBox) {
-        newBox.focus();
-        const range = document.createRange();
-        range.selectNodeContents(newBox);
-        const sel = window.getSelection();
-        sel.removeAllRanges();
-        sel.addRange(range);
-      }
+      const boxW = Math.min(340, Math.max(180, (slideCard.clientWidth || 720) - 48));
+      const newBox = document.createElement('div');
+      newBox.className = 'slide-content-box pptx-slide-body';
+      newBox.contentEditable = 'true';
+      newBox.style.cssText = `font-size:18px;color:var(--text-primary);width:${boxW}px;min-height:42px;margin:0;padding:8px 12px;outline:none;border:1.5px dashed var(--accent, #0284c7);border-radius:6px;background:transparent;box-sizing:border-box;`;
+      newBox.innerHTML = '<p style="margin:0;">Click to edit text...</p>';
+      placePptSlideElement(slideCard, newBox, { defaultW: boxW, defaultH: 48 });
+      newBox.focus();
+      const range = document.createRange();
+      range.selectNodeContents(newBox);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
       window.DocFlow.Editor?.notifyChange();
-      showToast('Text box added to slide', 'success');
+      showToast('Text box added to slide (drag border or Alt+drag to arrange)', 'success');
     } else if (action === 'rect') {
-      const rectHtml = `<div class="slide-freeform-rect" contenteditable="true" style="border:1.5px dashed var(--accent, #ea580c);border-radius:8px;padding:16px;margin:12px 0;background:var(--bg-tertiary);min-height:50px;">Rectangle Box (Click to edit text)</div><p><br></p>`;
-      slideCard.insertAdjacentHTML('beforeend', rectHtml);
-      const newRect = slideCard.querySelector('.slide-freeform-rect:last-of-type');
-      if (newRect) {
-        newRect.focus();
-        const range = document.createRange();
-        range.selectNodeContents(newRect);
-        const sel = window.getSelection();
-        sel.removeAllRanges();
-        sel.addRange(range);
-      }
+      const rectW = Math.min(280, Math.max(160, (slideCard.clientWidth || 720) - 48));
+      const newRect = document.createElement('div');
+      newRect.className = 'slide-freeform-rect';
+      newRect.contentEditable = 'true';
+      newRect.style.cssText = `border:1.5px dashed var(--accent, #ea580c);border-radius:8px;padding:14px 16px;margin:0;width:${rectW}px;background:var(--bg-tertiary);min-height:54px;box-sizing:border-box;`;
+      newRect.textContent = 'Rectangle Box (Click to edit text)';
+      placePptSlideElement(slideCard, newRect, { defaultW: rectW, defaultH: 64 });
+      newRect.focus();
+      const range = document.createRange();
+      range.selectNodeContents(newRect);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
       window.DocFlow.Editor?.notifyChange();
       showToast('Rectangle added to slide', 'success');
     } else if (action === 'nested-rect') {
-      const nestedHtml = `<div class="slide-nested-card" contenteditable="true" style="border:1px solid var(--border);border-radius:8px;padding:18px;margin:12px 0;background:var(--bg-primary);box-shadow:var(--shadow-sm);"><h4 style="margin:0 0 8px;color:var(--text-primary);font-size:16px;">Nested Card Title</h4><p style="margin:0;color:var(--text-secondary);font-size:14px;">Nested card content...</p></div><p><br></p>`;
-      slideCard.insertAdjacentHTML('beforeend', nestedHtml);
-      const newCard = slideCard.querySelector('.slide-nested-card:last-of-type');
-      if (newCard) {
-        newCard.focus();
-        const range = document.createRange();
-        range.selectNodeContents(newCard);
-        const sel = window.getSelection();
-        sel.removeAllRanges();
-        sel.addRange(range);
-      }
+      const cardW = Math.min(290, Math.max(170, (slideCard.clientWidth || 720) - 48));
+      const newCard = document.createElement('div');
+      newCard.className = 'slide-nested-card';
+      newCard.contentEditable = 'true';
+      newCard.style.cssText = `border:1px solid var(--border);border-radius:8px;padding:14px 16px;margin:0;width:${cardW}px;background:var(--bg-primary);box-shadow:var(--shadow-sm);box-sizing:border-box;`;
+      newCard.innerHTML = '<h4 style="margin:0 0 6px;color:var(--text-primary);font-size:16px;">Nested Card Title</h4><p style="margin:0;color:var(--text-secondary);font-size:14px;">Nested card content...</p>';
+      placePptSlideElement(slideCard, newCard, { defaultW: cardW, defaultH: 88 });
+      newCard.focus();
+      const range = document.createRange();
+      range.selectNodeContents(newCard);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
       window.DocFlow.Editor?.notifyChange();
       showToast('Nested Card added to slide', 'success');
     } else if (action === 'bullets') {
-      const bulletsHtml = `<ul style="margin:12px 0 12px 24px;color:var(--text-primary);font-size:15px;line-height:1.7;"><li contenteditable="true">Presentation Key Point 1</li><li contenteditable="true">Presentation Key Point 2</li><li contenteditable="true">Presentation Key Point 3</li></ul><p><br></p>`;
+      const bulletsHtml = `<ul style="margin:8px 0 8px 24px;color:var(--text-primary);font-size:15px;line-height:1.6;"><li contenteditable="true">Presentation Key Point 1</li><li contenteditable="true">Presentation Key Point 2</li><li contenteditable="true">Presentation Key Point 3</li></ul>`;
       slideCard.insertAdjacentHTML('beforeend', bulletsHtml);
       window.DocFlow.Editor?.notifyChange();
       showToast('Bullet points added to slide', 'success');
@@ -4670,13 +4835,14 @@
       const fill = '#ea580c';
       const stroke = '#c2410c';
       const svg = window.DocFlow.ImageManager?.getShapeSvg ? window.DocFlow.ImageManager.getShapeSvg(shape, fill, stroke, 2, 100) : '';
-      const shapeHtml = `<div class="doc-shape-container" contenteditable="false" style="display:inline-block;margin:12px;cursor:pointer;">${svg}</div>`;
-      slideCard.insertAdjacentHTML('beforeend', shapeHtml);
-      const inserted = slideCard.querySelector('.doc-shape-container:last-of-type');
-      if (inserted) {
-        window.DocFlow.ImageManager?.attachShapeListeners(inserted);
-        window.DocFlow.ImageManager?.selectImage(inserted);
-      }
+      const inserted = document.createElement('div');
+      inserted.className = 'doc-shape-container';
+      inserted.setAttribute('contenteditable', 'false');
+      inserted.style.cssText = 'display:inline-block;width:100px;height:100px;margin:0;cursor:move;';
+      inserted.innerHTML = svg;
+      placePptSlideElement(slideCard, inserted, { defaultW: 100, defaultH: 100 });
+      window.DocFlow.ImageManager?.attachShapeListeners(inserted);
+      window.DocFlow.ImageManager?.selectImage(inserted);
       window.DocFlow.Editor?.notifyChange();
       showToast(`Shape (${shape}) added to slide`, 'success');
     } else if (action === 'layout-title-box') {
@@ -4859,8 +5025,9 @@
   }
 
   function handleExcelTableAction(action) {
+    if (!requireExcelExtensionAction()) return;
     const cell = getActiveTableCell();
-    const table = cell ? cell.closest('table') : document.querySelector('#editor table');
+    const table = cell ? cell.closest('.excel-grid-table, table') : document.querySelector('.excel-grid-table');
     if (!table) {
       if (action === 'insert-grid') insertExcelSheetTable();
       else showToast('Click inside a spreadsheet table first', 'info');
@@ -5935,12 +6102,23 @@
       const curSlide = (window.DocFlow?.getCurrentSlideWrapper?.() || document.querySelector('.pptx-slide-wrapper.active-slide') || document.querySelector('.pptx-slide-card'));
       const card = curSlide ? (curSlide.classList.contains('pptx-slide-card') ? curSlide : curSlide.querySelector('.pptx-slide-card')) : null;
       if (card) {
-        const contentBox = card.querySelector('.slide-content-box') || card;
-        contentBox.insertAdjacentHTML('beforeend', chartHtml);
-        window.DocFlow.Editor?.notifyChange();
-        closeModal('#chartModal');
-        showToast('Visual Data Chart inserted into PowerPoint slide', 'success');
-        return;
+        const temp = document.createElement('div');
+        temp.innerHTML = chartHtml;
+        const chartEl = temp.querySelector('.doc-chart-container');
+        if (chartEl) {
+          const maxW = Math.min(w, Math.max(220, Math.round((card.clientWidth || 720) * 0.55)));
+          chartEl.style.width = maxW + 'px';
+          chartEl.style.margin = '0';
+          placePptSlideElement(card, chartEl, { defaultW: maxW, defaultH: 220 });
+          window.DocFlow.Editor?.notifyChange();
+          closeModal('#chartModal');
+          setTimeout(() => {
+            window.DocFlow.ImageManager?.attachShapeListeners?.(chartEl);
+            window.DocFlow.ImageManager?.selectImage?.(chartEl);
+          }, 30);
+          showToast('Visual Data Chart inserted into PowerPoint slide', 'success');
+          return;
+        }
       }
     }
 
@@ -7491,6 +7669,7 @@
     if (pptSlideDropdownBtn && pptSlidePopover) {
       pptSlideDropdownBtn.addEventListener('click', e => {
         e.stopPropagation();
+        if (!requirePptxExtensionAction()) return;
         const wasOpen = pptSlidePopover.classList.contains('show');
         if (window.DocFlow?.UI?.closeAllPopovers) window.DocFlow.UI.closeAllPopovers();
         if (!wasOpen) {
@@ -7505,10 +7684,12 @@
 
     $('#pptInsertNextSlideBtn')?.addEventListener('click', () => {
       $('#pptSlidePopover')?.classList.remove('show');
+      if (!requirePptxExtensionAction()) return;
       insertPptSlide(false);
     });
     $('#pptInsertNestedSlideBtn')?.addEventListener('click', () => {
       $('#pptSlidePopover')?.classList.remove('show');
+      if (!requirePptxExtensionAction()) return;
       insertPptSlide(true);
     });
 
@@ -7996,14 +8177,11 @@
       const noteElem = createInteractiveNoteElement();
 
       // If PowerPoint presentation mode, insert onto active slide
-      const activeSlide = window.DocFlow?.getCurrentSlideWrapper?.() || document.querySelector('.pptx-slide-wrapper.active-slide') || document.querySelector('.pptx-slide-card.active-slide');
+      const activeSlide = window.DocFlow?.getCurrentSlideWrapper?.() || document.querySelector('#editor .pptx-slide-wrapper.active-slide') || document.querySelector('#editor .pptx-slide-card.active-slide') || document.querySelector('#editor .pptx-slide-wrapper') || document.querySelector('#editor .pptx-slide-card');
       if (activeSlide && (document.body.classList.contains('slide-deck-mode') || window.DocFlow?.isPptxDocument?.())) {
-        const slideContent = activeSlide.querySelector('.pptx-slide-content') || activeSlide.querySelector('.pptx-slide-card') || activeSlide;
-        noteElem.style.position = 'absolute';
-        noteElem.style.left = '60px';
-        noteElem.style.top = '60px';
+        const slideCard = activeSlide.classList.contains('pptx-slide-card') ? activeSlide : (activeSlide.querySelector('.pptx-slide-card') || activeSlide.querySelector('.pptx-slide-content') || activeSlide);
         noteElem.style.zIndex = '30';
-        slideContent.appendChild(noteElem);
+        placePptSlideElement(slideCard, noteElem, { defaultW: 220, defaultH: 120 });
         window.DocFlow.ImageManager?.attachLineListeners?.(noteElem);
         noteElem.querySelector('.doc-note-body')?.focus();
         window.DocFlow.Editor?.notifyChange();
@@ -8076,6 +8254,7 @@
     if (marginBtn && marginPopover) {
       marginBtn.addEventListener('click', e => {
         e.stopPropagation();
+        if (!requireLayoutFeatureAllowed('margins')) return;
         const wasOpen = marginPopover.classList.contains('show');
         if (window.DocFlow?.UI?.closeAllPopovers) window.DocFlow.UI.closeAllPopovers();
         if (!wasOpen) {
@@ -8111,6 +8290,10 @@
 
     $('#customMarginCancel')?.addEventListener('click', () => closeModal('#customMarginModal'));
     $('#customMarginApply')?.addEventListener('click', () => {
+      if (!requireLayoutFeatureAllowed('margins')) {
+        closeModal('#customMarginModal');
+        return;
+      }
       const top = parseInt($('#customMarginTop')?.value, 10) || 72;
       const bottom = parseInt($('#customMarginBottom')?.value, 10) || 72;
       const left = parseInt($('#customMarginLeft')?.value, 10) || 72;
@@ -8132,6 +8315,7 @@
     });
 
     function applyMarginPreset(type, save = true) {
+      if (!requireLayoutFeatureAllowed('margins')) return;
       const page = $('.editor-page');
       if (!page && !document.body.classList.contains('docx-mode')) return;
       const isMobile = window.innerWidth <= 768;
@@ -8192,6 +8376,7 @@
     if (pageSizeBtn && pageSizePopover) {
       pageSizeBtn.addEventListener('click', e => {
         e.stopPropagation();
+        if (!requireLayoutFeatureAllowed('size')) return;
         const wasOpen = pageSizePopover.classList.contains('show');
         if (window.DocFlow?.UI?.closeAllPopovers) window.DocFlow.UI.closeAllPopovers();
         if (!wasOpen) {
@@ -8215,6 +8400,7 @@
     }
 
     function applyPageSize(size, save = true) {
+      if (!requireLayoutFeatureAllowed('size')) return;
       if (applyDocxPaperSize(size) && size === 'full') {
         showToast('Paper Size: Full Page (Edge-to-edge)', 'info');
         if (save) updateLayoutSetting('size', 'full');
@@ -8357,6 +8543,10 @@
 
     $('#customPageSizeCancel')?.addEventListener('click', () => closeModal('#customPageSizeModal'));
     $('#customPageSizeApply')?.addEventListener('click', () => {
+      if (!requireLayoutFeatureAllowed('size')) {
+        closeModal('#customPageSizeModal');
+        return;
+      }
       const w = parseInt($('#customPageWidth')?.value, 10) || 816;
       const h = parseInt($('#customPageHeight')?.value, 10) || 1056;
       if (applyDocxPaperSize({ width: w, height: h })) {
@@ -8388,6 +8578,7 @@
     if (columnsBtn && columnsPopover) {
       columnsBtn.addEventListener('click', e => {
         e.stopPropagation();
+        if (!requireLayoutFeatureAllowed('columns')) return;
         const wasOpen = columnsPopover.classList.contains('show');
         if (window.DocFlow?.UI?.closeAllPopovers) window.DocFlow.UI.closeAllPopovers();
         if (!wasOpen) {
@@ -8425,11 +8616,13 @@
       // Insert Column Break nested inside Columns popover (Issue 5)
       $('#popoverColumnBreakItem')?.addEventListener('click', () => {
         columnsPopover.classList.remove('show');
+        if (!requireLayoutFeatureAllowed('columns')) return;
         window.DocFlow.Editor?.insertColumnBreak();
       });
     }
 
     function applyColumns(cols) {
+      if (!requireLayoutFeatureAllowed('columns')) return;
       if (document.body.classList.contains('docx-mode') && window.DocEditor?.setColumns) {
         window.DocEditor.setColumns(cols, cols > 1);
         showToast(`Layout: ${cols} Column${cols > 1 ? 's' : ''}`, 'info');
@@ -8742,6 +8935,7 @@
 
     // Layout Ribbon Controls (Header & Footer Modal & Handlers - Item 3)
     function openHeaderFooterModal() {
+      if (!requireLayoutFeatureAllowed('header-footer')) return;
       const editor = $('#editor');
       if ((!editor && !document.body.classList.contains('docx-mode')) || window.DocFlow.currentMode !== 'edit') {
         showToast('Open a document in edit mode to configure header and footer', 'warning');
@@ -9009,6 +9203,7 @@
 
     $('#layoutHeaderFooterBtn')?.addEventListener('click', (e) => {
       e.stopPropagation();
+      if (!requireLayoutFeatureAllowed('header-footer')) return;
       const pop = $('#layoutHeaderFooterPopover');
       const btn = $('#layoutHeaderFooterBtn');
       if (pop?.classList.contains('show')) {
@@ -9179,9 +9374,11 @@
     document.addEventListener('pointerdown', handleHfDelete);
 
     $('#layoutPageBgBtn')?.addEventListener('click', () => {
+      if (!requireLayoutFeatureAllowed('pageColor')) return;
       $('#layoutPageBgInput')?.click();
     });
     $('#layoutPageBgInput')?.addEventListener('input', e => {
+      if (isPptxDocument() || isPdfExtensionDoc()) return;
       const color = e.target.value;
       document.documentElement.style.setProperty('--excel-sheet-bg', color);
       const page = $('.editor-page');
@@ -9216,6 +9413,7 @@
       updateLayoutSetting('pageColor', color);
     });
     $('#layoutPageBgInput')?.addEventListener('change', e => {
+      if (!requireLayoutFeatureAllowed('pageColor')) return;
       window.DocFlow.Editor?.saveSnapshot?.(true);
       window.DocFlow.Editor?.notifyChange?.();
       updateLayoutSetting('pageColor', e.target.value);
@@ -9778,113 +9976,6 @@
       }
     });
 
-    const splitDividerEl = $('#splitDividerBar');
-    const editorWrapPane = $('#editorWrap');
-    const splitMirrorPaneEl = $('#splitMirrorPane');
-    const mainContentArea = $('#mainContent');
-
-    $('#viewSplitWindowBtn')?.addEventListener('click', () => {
-      const isSplit = document.body.classList.toggle('has-split-window');
-      $('#viewSplitWindowBtn')?.classList.toggle('active', isSplit);
-      const isDocx = document.body.classList.contains('docx-mode');
-      const editor = $('#editor');
-      const mirror = $('#editorSplitMirror');
-      if (isSplit && mirror && (isDocx || editor)) {
-        mirror.innerHTML = isDocx
-          ? (window.DocEditor?.getContentHtml?.() || editor?.innerHTML || '')
-          : editor.innerHTML;
-        mirror.contentEditable = isDocx ? 'false' : 'true';
-      } else {
-        if (editorWrapPane) {
-          editorWrapPane.style.flex = '';
-          editorWrapPane.style.height = '';
-        }
-        const wpApp = $('#wordpageApp');
-        if (wpApp) {
-          wpApp.style.flex = '';
-          wpApp.style.height = '';
-        }
-        if (splitMirrorPaneEl) {
-          splitMirrorPaneEl.style.flex = '';
-          splitMirrorPaneEl.style.height = '';
-        }
-      }
-      showToast(isSplit ? 'Dual-pane Split Window: ON' : 'Split Window: OFF', 'info');
-    });
-
-    // Resizable Split Divider Drag Handler
-    if (splitDividerEl && editorWrapPane && splitMirrorPaneEl && mainContentArea) {
-      let isDraggingSplit = false;
-
-      const onSplitDrag = e => {
-        if (!isDraggingSplit) return;
-        const clientY = e.touches ? e.touches[0].clientY : e.clientY;
-        const rect = mainContentArea.getBoundingClientRect();
-        const offset = clientY - rect.top;
-        const totalHeight = rect.height;
-        if (totalHeight > 0) {
-          const percent = Math.min(85, Math.max(15, (offset / totalHeight) * 100));
-          const topPane = document.body.classList.contains('docx-mode') ? ($('#wordpageApp') || editorWrapPane) : editorWrapPane;
-          topPane.style.flex = `0 0 ${percent}%`;
-          topPane.style.height = `${percent}%`;
-          splitMirrorPaneEl.style.flex = `0 0 ${100 - percent}%`;
-          splitMirrorPaneEl.style.height = `${100 - percent}%`;
-        }
-      };
-
-      const onSplitDragEnd = () => {
-        if (isDraggingSplit) {
-          isDraggingSplit = false;
-          splitDividerEl.classList.remove('dragging');
-          document.body.style.userSelect = '';
-          document.body.style.cursor = '';
-        }
-      };
-
-      splitDividerEl.addEventListener('mousedown', e => {
-        e.preventDefault();
-        isDraggingSplit = true;
-        splitDividerEl.classList.add('dragging');
-        document.body.style.userSelect = 'none';
-        document.body.style.cursor = 'row-resize';
-      });
-
-      splitDividerEl.addEventListener('touchstart', () => {
-        isDraggingSplit = true;
-        splitDividerEl.classList.add('dragging');
-      }, { passive: true });
-
-      window.addEventListener('mousemove', onSplitDrag);
-      window.addEventListener('touchmove', onSplitDrag, { passive: true });
-      window.addEventListener('mouseup', onSplitDragEnd);
-      window.addEventListener('touchend', onSplitDragEnd);
-      window.addEventListener('touchcancel', onSplitDragEnd);
-    }
-
-    const editorMainEl = $('#editor');
-    const editorSplitEl = $('#editorSplitMirror');
-    const docxWorkspaceMirrorEl = $('#workspace');
-    if (editorMainEl && editorSplitEl) {
-      editorMainEl.addEventListener('input', () => {
-        if (document.body.classList.contains('has-split-window') && document.activeElement === editorMainEl) {
-          editorSplitEl.innerHTML = editorMainEl.innerHTML;
-        }
-      });
-      editorSplitEl.addEventListener('input', () => {
-        if (document.body.classList.contains('has-split-window') && document.activeElement === editorSplitEl) {
-          editorMainEl.innerHTML = editorSplitEl.innerHTML;
-          window.DocFlow.Editor?.notifyChange();
-        }
-      });
-    }
-    if (docxWorkspaceMirrorEl && editorSplitEl) {
-      docxWorkspaceMirrorEl.addEventListener('input', () => {
-        if (document.body.classList.contains('has-split-window') && document.body.classList.contains('docx-mode')) {
-          editorSplitEl.innerHTML = window.DocEditor?.getContentHtml?.() || '';
-        }
-      });
-    }
-
     $('#viewHighContrastBtn')?.addEventListener('click', () => {
       const wpApp = $('#wordpageApp');
       if (document.body.classList.contains('docx-mode') && wpApp) {
@@ -9904,6 +9995,7 @@
     // 7. Dedicated PPT Ribbon Panel Controls (Issue 4)
     $('#pptNewSlideMenuBtn')?.addEventListener('click', e => {
       e.stopPropagation();
+      if (!requirePptxExtensionAction()) return;
       const pop = $('#pptNewSlidePopover');
       const btn = $('#pptNewSlideMenuBtn');
       if (pop?.classList.contains('show')) pop.classList.remove('show');
@@ -9912,23 +10004,27 @@
 
     $$('#pptNewSlidePopover .spacing-opt-item[data-ppt-layout]').forEach(item => {
       item.addEventListener('click', () => {
+        $('#pptNewSlidePopover')?.classList.remove('show');
+        if (!requirePptxExtensionAction()) return;
         const layout = item.dataset.pptLayout || 'blank';
         insertPptSlide(false, layout);
-        $('#pptNewSlidePopover')?.classList.remove('show');
       });
     });
 
     $('#pptDeleteSlideBtn')?.addEventListener('click', () => {
+      if (!requirePptxExtensionAction()) return;
       deletePptSlide(currentActiveSlideIndex);
     });
 
     $('#pptDuplicateSlideBtn')?.addEventListener('click', () => {
+      if (!requirePptxExtensionAction()) return;
       duplicatePptSlide();
     });
 
     // Presentation Themes & Palettes (Replacing duplicate layout button)
     $('#pptSlideThemeBtn')?.addEventListener('click', e => {
       e.stopPropagation();
+      if (!requirePptxExtensionAction()) return;
       const pop = $('#pptSlideThemePopover');
       const btn = $('#pptSlideThemeBtn');
       if (pop?.classList.contains('show')) pop.classList.remove('show');
@@ -9946,6 +10042,8 @@
 
     $$('#pptSlideThemePopover .spacing-opt-item[data-ppt-theme]').forEach(item => {
       item.addEventListener('click', () => {
+        $('#pptSlideThemePopover')?.classList.remove('show');
+        if (!requirePptxExtensionAction()) return;
         const themeKey = item.dataset.pptTheme;
         const theme = PPT_THEMES_DICT[themeKey];
         if (theme) {
@@ -9968,9 +10066,11 @@
     });
 
     $('#pptBgColorBtn')?.addEventListener('click', () => {
+      if (!requirePptxExtensionAction()) return;
       $('#pptBgColorInput')?.click();
     });
     $('#pptBgColorInput')?.addEventListener('input', e => {
+      if (!isPptxDocument()) return;
       const slides = document.querySelectorAll('#editor .pptx-slide-wrapper');
       const curSlide = slides[currentActiveSlideIndex] || document.querySelector('#editor .pptx-slide-wrapper');
       const card = curSlide ? (curSlide.querySelector('.pptx-slide-card') || curSlide) : null;
@@ -9981,6 +10081,7 @@
       updateLayoutSetting('slideColor', e.target.value);
     });
     $('#pptBgColorInput')?.addEventListener('change', e => {
+      if (!requirePptxExtensionAction()) return;
       const slides = document.querySelectorAll('#editor .pptx-slide-wrapper');
       const curSlide = slides[currentActiveSlideIndex] || document.querySelector('#editor .pptx-slide-wrapper');
       const card = curSlide ? (curSlide.querySelector('.pptx-slide-card') || curSlide) : null;
@@ -9994,6 +10095,7 @@
 
     $('#pptBgImageBtn')?.addEventListener('click', e => {
       e.stopPropagation();
+      if (!requirePptxExtensionAction()) return;
       const pop = $('#pptBgImagePopover');
       const btn = $('#pptBgImageBtn');
       if (pop?.classList.contains('show')) pop.classList.remove('show');
@@ -10006,6 +10108,10 @@
     });
 
     $('#pptBgFileInput')?.addEventListener('change', e => {
+      if (!requirePptxExtensionAction()) {
+        e.target.value = '';
+        return;
+      }
       const file = e.target.files && e.target.files[0];
       if (!file) return;
       const reader = new FileReader();
@@ -10037,6 +10143,10 @@
     $('#pptOnlineBgCancelBtn')?.addEventListener('click', () => window.DocFlow.UI?.closeModal?.('#pptOnlineBgModal'));
 
     $('#pptOnlineBgApplyBtn')?.addEventListener('click', () => {
+      if (!requirePptxExtensionAction()) {
+        window.DocFlow.UI?.closeModal?.('#pptOnlineBgModal');
+        return;
+      }
       const url = ($('#pptOnlineBgUrlInput')?.value || '').trim();
       if (url) {
         const slides = document.querySelectorAll('#editor .pptx-slide-wrapper');
@@ -10058,6 +10168,8 @@
     });
 
     $('#pptBgRemoveBtn')?.addEventListener('click', () => {
+      $('#pptBgImagePopover')?.classList.remove('show');
+      if (!requirePptxExtensionAction()) return;
       const slides = document.querySelectorAll('#editor .pptx-slide-wrapper');
       const curSlide = slides[currentActiveSlideIndex] || document.querySelector('#editor .pptx-slide-wrapper');
       const card = curSlide ? (curSlide.querySelector('.pptx-slide-card') || curSlide) : null;
@@ -10072,6 +10184,7 @@
 
     // Auto-Fit Text to Slide Boundaries (Issue 1)
     $('#pptAutoFitBtn')?.addEventListener('click', () => {
+      if (!requirePptxExtensionAction()) return;
       const slides = document.querySelectorAll('#editor .pptx-slide-wrapper');
       const curSlide = slides[currentActiveSlideIndex] || document.querySelector('#editor .pptx-slide-wrapper');
       const card = curSlide ? (curSlide.querySelector('.pptx-slide-card') || curSlide) : null;
@@ -10085,6 +10198,7 @@
     // Slide Size (16:9 Widescreen 13.333x7.5 in vs Standard 4:3 10x7.5 in)
     $('#pptSlideSizeBtn')?.addEventListener('click', e => {
       e.stopPropagation();
+      if (!requirePptxExtensionAction()) return;
       const pop = $('#pptSlideSizePopover');
       const btn = $('#pptSlideSizeBtn');
       if (pop?.classList.contains('show')) pop.classList.remove('show');
@@ -10102,6 +10216,7 @@
 
     // Speaker Notes Toggle
     $('#pptNotesBtn')?.addEventListener('click', () => {
+      if (!requirePptxExtensionAction()) return;
       const slides = document.querySelectorAll('#editor .pptx-slide-wrapper');
       const curSlide = slides[currentActiveSlideIndex] || document.querySelector('#editor .pptx-slide-wrapper');
       if (!curSlide) return;
@@ -10126,6 +10241,7 @@
     // Slide Transitions (Issue 3 & issue2: Expanded transitions & animations)
     $('#pptTransitionBtn')?.addEventListener('click', e => {
       e.stopPropagation();
+      if (!requirePptxExtensionAction()) return;
       const pop = $('#pptTransitionPopover');
       const btn = $('#pptTransitionBtn');
       if (pop?.classList.contains('show')) pop.classList.remove('show');
@@ -10157,6 +10273,7 @@
     // Slide Element Animations (Problem 2)
     $('#pptAnimationBtn')?.addEventListener('click', e => {
       e.stopPropagation();
+      if (!requirePptxExtensionAction()) return;
       const pop = $('#pptAnimationPopover');
       const btn = $('#pptAnimationBtn');
       if (pop?.classList.contains('show')) pop.classList.remove('show');
@@ -10202,12 +10319,19 @@
     });
 
     // Move Slides & Presentation Slide Show
-    $('#pptMoveUpBtn')?.addEventListener('click', () => movePptSlide(-1));
-    $('#pptMoveDownBtn')?.addEventListener('click', () => movePptSlide(1));
+    $('#pptMoveUpBtn')?.addEventListener('click', () => {
+      if (!requirePptxExtensionAction()) return;
+      movePptSlide(-1);
+    });
+    $('#pptMoveDownBtn')?.addEventListener('click', () => {
+      if (!requirePptxExtensionAction()) return;
+      movePptSlide(1);
+    });
     // Slide Show Dropdown & Controls (Item 2)
     const getPptShowPopover = () => $('#pptStartSlideShowPopover') || $('#pptStartSlideShowMenu');
     $('#pptStartSlideShowBtn')?.addEventListener('click', (e) => {
       e.stopPropagation();
+      if (!requirePptxExtensionAction()) return;
       const pop = getPptShowPopover();
       const btn = $('#pptStartSlideShowBtn');
       if (pop) {
@@ -10238,9 +10362,14 @@
 
     // PPT Slide Image Insertion (Problem 2)
     $('#pptInsertImageBtn')?.addEventListener('click', () => {
+      if (!requirePptxExtensionAction()) return;
       $('#pptImageFileInput')?.click();
     });
     $('#pptImageFileInput')?.addEventListener('change', e => {
+      if (!requirePptxExtensionAction()) {
+        e.target.value = '';
+        return;
+      }
       const file = e.target.files?.[0];
       if (!file) return;
       const reader = new FileReader();
@@ -10254,17 +10383,20 @@
           img.src = dataUrl;
           img.alt = file.name;
           img.className = 'ppt-slide-embedded-img';
-          img.style.maxWidth = '60%';
-          img.style.maxHeight = '280px';
+          const defaultImgW = Math.min(280, Math.max(140, Math.round((card.clientWidth || 720) * 0.42)));
+          img.style.width = defaultImgW + 'px';
+          img.style.maxWidth = '85%';
+          img.style.maxHeight = '260px';
+          img.style.height = 'auto';
           img.style.borderRadius = '6px';
           img.style.display = 'block';
-          img.style.margin = '12px auto';
-          img.style.cursor = 'pointer';
-          card.appendChild(img);
+          img.style.margin = '0';
+          img.style.cursor = 'move';
+          placePptSlideElement(card, img, { defaultW: defaultImgW, defaultH: 180 });
           window.DocFlow.ImageManager?.attachImageListeners?.(img);
           window.DocFlow.ImageManager?.selectImage?.(img);
           window.DocFlow.Editor?.notifyChange?.();
-          showToast('Image inserted onto slide! Use corner handles & toolbar to resize, move, or crop.', 'success');
+          showToast('Image inserted onto slide! Drag or use handles to resize & arrange freely.', 'success');
         } else {
           showToast('Select a slide first to insert image', 'warning');
         }
@@ -10281,6 +10413,7 @@
 
     $('#pptDurationBtn')?.addEventListener('click', e => {
       e.stopPropagation();
+      if (!requirePptxExtensionAction()) return;
       const pop = $('#pptDurationPopover');
       const btn = $('#pptDurationBtn');
       if (pop?.classList.contains('show')) pop.classList.remove('show');
@@ -10389,7 +10522,8 @@
     });
 
     function getExcelTargetCells() {
-      const table = document.querySelector('.excel-grid-table') || document.querySelector('#editor table');
+      if (!isExcelExtensionDoc()) return [];
+      const table = document.querySelector('.excel-grid-table');
       if (!table) return [];
       const selected = Array.from(table.querySelectorAll('td.excel-cell-selected'));
       if (selected.length > 0) return selected;
@@ -10398,6 +10532,7 @@
     }
 
     $('#excelFmtCurrencyBtn')?.addEventListener('click', () => {
+      if (!requireExcelExtensionAction()) return;
       const cells = getExcelTargetCells();
       if (!cells.length) {
         showToast('Click inside a spreadsheet cell first', 'info');
@@ -10416,6 +10551,7 @@
     });
 
     $('#excelFmtPercentBtn')?.addEventListener('click', () => {
+      if (!requireExcelExtensionAction()) return;
       const cells = getExcelTargetCells();
       if (!cells.length) {
         showToast('Click inside a spreadsheet cell first', 'info');
@@ -10434,6 +10570,7 @@
     });
 
     $('#excelFmtDecimalIncBtn')?.addEventListener('click', () => {
+      if (!requireExcelExtensionAction()) return;
       const cells = getExcelTargetCells();
       if (!cells.length) {
         showToast('Click inside a spreadsheet cell first', 'info');
@@ -10456,6 +10593,7 @@
     });
 
     $('#excelFmtDecimalDecBtn')?.addEventListener('click', () => {
+      if (!requireExcelExtensionAction()) return;
       const cells = getExcelTargetCells();
       if (!cells.length) {
         showToast('Click inside a spreadsheet cell first', 'info');
@@ -10479,6 +10617,7 @@
 
     $('#excelBorderBtn')?.addEventListener('click', e => {
       e.stopPropagation();
+      if (!requireExcelExtensionAction()) return;
       const pop = $('#excelBorderPopover');
       const btn = $('#excelBorderBtn');
       if (pop?.classList.contains('show')) pop.classList.remove('show');
@@ -10486,6 +10625,10 @@
     });
     $$('#excelBorderPopover .spacing-opt-item[data-border]').forEach(item => {
       item.addEventListener('click', () => {
+        if (!requireExcelExtensionAction()) {
+          $('#excelBorderPopover')?.classList.remove('show');
+          return;
+        }
         const type = item.dataset.border;
         if (type === 'custom') {
           $('#excelBorderPopover')?.classList.remove('show');
@@ -10494,7 +10637,7 @@
         }
 
         const cell = getActiveTableCell();
-        const table = cell ? cell.closest('table') : document.querySelector('#editor table');
+        const table = cell ? cell.closest('.excel-grid-table, table') : document.querySelector('.excel-grid-table');
         if (table) {
           window.DocFlow.Editor?.saveSnapshot?.();
           const selected = Array.from(table.querySelectorAll('td.excel-cell-selected'));
@@ -10576,13 +10719,17 @@
     });
 
     $('#excelCustomBorderApplyBtn')?.addEventListener('click', () => {
+      if (!requireExcelExtensionAction()) {
+        closeModal('#excelCustomBorderModal');
+        return;
+      }
       const width = $('#excelBorderWidthInput')?.value || '1px';
       const style = $('#excelBorderStyleInput')?.value || 'solid';
       const color = $('#excelBorderColorInput')?.value || '#16a34a';
       const sides = $('#excelBorderSidesInput')?.value || 'all';
 
       const cell = getActiveTableCell();
-      const table = cell ? cell.closest('table') : document.querySelector('#editor table');
+      const table = cell ? cell.closest('.excel-grid-table, table') : document.querySelector('.excel-grid-table');
       if (!table) {
         showToast('Please click inside an Excel spreadsheet first', 'warning');
         closeModal('#excelCustomBorderModal');
@@ -10636,12 +10783,14 @@
     });
 
     $('#excelCellFillBtn')?.addEventListener('click', () => {
+      if (!requireExcelExtensionAction()) return;
       $('#excelCellFillInput')?.click();
     });
 
     $('#excelCellFillInput')?.addEventListener('input', e => {
+      if (!isExcelExtensionDoc()) return;
       const cell = getActiveTableCell();
-      const table = cell ? cell.closest('table') : document.querySelector('#editor table');
+      const table = cell ? cell.closest('.excel-grid-table, table') : document.querySelector('.excel-grid-table');
       if (table) {
         const selected = Array.from(table.querySelectorAll('td.excel-cell-selected'));
         const targets = selected.length > 0 ? selected : (cell ? [cell] : []);
@@ -10655,8 +10804,9 @@
     });
 
     $('#excelCellFillInput')?.addEventListener('change', e => {
+      if (!requireExcelExtensionAction()) return;
       const cell = getActiveTableCell();
-      const table = cell ? cell.closest('table') : document.querySelector('#editor table');
+      const table = cell ? cell.closest('.excel-grid-table, table') : document.querySelector('.excel-grid-table');
       if (table && (cell || table.querySelector('td.excel-cell-selected'))) {
         const selected = Array.from(table.querySelectorAll('td.excel-cell-selected'));
         const targets = selected.length > 0 ? selected : (cell ? [cell] : []);
@@ -10674,12 +10824,14 @@
 
     $('#excelSortAscBtn')?.addEventListener('mousedown', e => e.preventDefault());
     $('#excelSortAscBtn')?.addEventListener('click', () => {
+      if (!requireExcelExtensionAction()) return;
       window.DocFlow.Editor?.sortSelectedTextOrTable('asc');
       restoreCellFocus(getActiveTableCell());
     });
 
     $('#excelSortDescBtn')?.addEventListener('mousedown', e => e.preventDefault());
     $('#excelSortDescBtn')?.addEventListener('click', () => {
+      if (!requireExcelExtensionAction()) return;
       window.DocFlow.Editor?.sortSelectedTextOrTable('desc');
       restoreCellFocus(getActiveTableCell());
     });
@@ -11111,7 +11263,8 @@
     });
 
     $('#excelExportCsvBtn')?.addEventListener('click', () => {
-      const table = document.querySelector('#editor table');
+      if (!requireExcelExtensionAction()) return;
+      const table = document.querySelector('.excel-grid-table') || document.querySelector('#editor table');
       if (!table) {
         showToast('No table found to export as CSV', 'warning');
         return;
@@ -11134,27 +11287,55 @@
 
     // 9. Dedicated PDF Ribbon Panel Controls
     $('#pdfRibbonPrevBtn')?.addEventListener('click', () => {
+      if (!isPdfExtensionDoc()) {
+        showToast('Open a PDF (.pdf) document first to navigate PDF pages', 'warning');
+        return;
+      }
       window.DocFlow.PDF?.prevPage?.();
     });
     $('#pdfRibbonNextBtn')?.addEventListener('click', () => {
+      if (!isPdfExtensionDoc()) {
+        showToast('Open a PDF (.pdf) document first to navigate PDF pages', 'warning');
+        return;
+      }
       window.DocFlow.PDF?.nextPage?.();
     });
     $('#pdfRibbonFirstPageBtn')?.addEventListener('click', () => {
+      if (!isPdfExtensionDoc()) {
+        showToast('Open a PDF (.pdf) document first to navigate PDF pages', 'warning');
+        return;
+      }
       window.DocFlow.PDF?.jumpToPage?.(1);
     });
     $('#pdfRibbonLastPageBtn')?.addEventListener('click', () => {
+      if (!isPdfExtensionDoc()) {
+        showToast('Open a PDF (.pdf) document first to navigate PDF pages', 'warning');
+        return;
+      }
       const total = window.DocFlow.PDF?.getTotalPages?.() || 1;
       window.DocFlow.PDF?.jumpToPage?.(total);
     });
     // PDF page jump is handled in pdf-viewer.js via inAppPromptModal
 
     $('#pdfCreateFromImagesBtn')?.addEventListener('click', () => {
+      if (!isPdfExtensionDoc()) {
+        showToast('Open a PDF (.pdf) document first to use PDF Tools', 'warning');
+        return;
+      }
       window.DocFlow.PDF?.openCreatePdfFromImagesModal?.();
     });
     $('#pdfRibbonExtractAllBtn')?.addEventListener('click', () => {
+      if (!isPdfExtensionDoc()) {
+        showToast('Open a PDF (.pdf) document first to extract content', 'warning');
+        return;
+      }
       window.DocFlow.PDF?.extractTextFromPdf?.(true);
     });
     $('#pdfRibbonMergeModalBtn')?.addEventListener('click', () => {
+      if (!isPdfExtensionDoc()) {
+        showToast('Open a PDF (.pdf) document first to use PDF Tools', 'warning');
+        return;
+      }
       window.DocFlow.PDF?.openMergeModal?.();
     });
 
@@ -11393,8 +11574,9 @@
     }
 
     $('#excelSelectRowBtn')?.addEventListener('click', () => {
+      if (!requireExcelExtensionAction()) return;
       const cell = getActiveTableCell();
-      const table = cell ? cell.closest('table') : document.querySelector('#editor table');
+      const table = cell ? cell.closest('.excel-grid-table, table') : document.querySelector('.excel-grid-table');
       if (!table || !cell) {
         showToast('Click inside a spreadsheet cell first to select its row', 'info');
         return;
@@ -11415,8 +11597,9 @@
     });
 
     $('#excelSelectColBtn')?.addEventListener('click', () => {
+      if (!requireExcelExtensionAction()) return;
       const cell = getActiveTableCell();
-      const table = cell ? cell.closest('table') : document.querySelector('#editor table');
+      const table = cell ? cell.closest('.excel-grid-table, table') : document.querySelector('.excel-grid-table');
       if (!table || !cell) {
         showToast('Click inside a spreadsheet cell first to select its column', 'info');
         return;
@@ -11444,6 +11627,7 @@
 
     $('#excelSelectMultipleBtn')?.addEventListener('click', e => {
       e.stopPropagation();
+      if (!requireExcelExtensionAction()) return;
       const pop = $('#excelSelectMultiplePopover');
       const btn = $('#excelSelectMultipleBtn');
       if (pop && btn) window.DocFlow.UI.positionPopover(btn, pop);
@@ -11451,7 +11635,8 @@
 
     // In-Container Excel Multiple Selection Modal (Bug 4)
     function openExcelSelectMultipleModal(initialMode = 'rows') {
-      const table = document.querySelector('#editor table');
+      if (!requireExcelExtensionAction()) return;
+      const table = document.querySelector('.excel-grid-table') || document.querySelector('#editor table');
       if (!table) {
         showToast('Open or create a spreadsheet table first', 'info');
         return;
@@ -11601,7 +11786,8 @@
 
     // Deselect Row & Column Handlers (Issue 2 & Issue 5)
     const handleExcelDeselect = () => {
-      const table = document.querySelector('.excel-grid-table') || document.querySelector('#editor table');
+      if (!requireExcelExtensionAction()) return;
+      const table = document.querySelector('.excel-grid-table');
       if (!table) {
         showToast('No spreadsheet table found', 'info');
         return;
@@ -12553,6 +12739,7 @@
 
     // Hook up PPT Add Text Box Button (Issue 1.a)
     $('#pptAddTextBoxBtn')?.addEventListener('click', () => {
+      if (!requirePptxExtensionAction()) return;
       const slides = Array.from(document.querySelectorAll('#editor .pptx-slide-wrapper'));
       const curSlide = slides[currentActiveSlideIndex] || slides[0] || document.querySelector('#editor .pptx-slide-card');
       if (curSlide) {
@@ -14069,6 +14256,10 @@
   window.DocFlow.togglePageBorders = togglePageBorders;
   window.DocFlow.setPrintArea = setPrintArea;
   window.DocFlow.isPptxDocument = isPptxDocument;
+  window.DocFlow.isExcelExtensionDoc = isExcelExtensionDoc;
+  window.DocFlow.isPdfExtensionDoc = isPdfExtensionDoc;
+  window.DocFlow.placePptSlideElement = placePptSlideElement;
+  window.DocFlow.dragPptSlideElementTo = dragPptSlideElementTo;
   window.DocFlow.getCurrentActiveSlideIndex = () => currentActiveSlideIndex;
   window.DocFlow.updatePptSidebar = updatePptSidebar;
   window.DocFlow.selectPptSlide = selectPptSlide;

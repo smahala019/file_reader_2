@@ -1279,7 +1279,7 @@ li input[type="checkbox"]:checked ~ span {
 
 /* Interactive Sticky Note Widget for Word, PPT, HTML, MD, TXT (Issue 3.e & 3.f) */
 .doc-interactive-note {
-  position: relative !important;
+  position: relative;
   box-sizing: border-box !important;
   min-width: 140px !important;
   max-width: 100% !important;
@@ -1569,6 +1569,51 @@ body.ppt-standard-4-3 #editor .pptx-slide-wrapper {
   overflow-wrap: break-word !important;
   max-width: 100% !important;
   box-sizing: border-box !important;
+}
+
+.pptx-slide-card > .ppt-slide-embedded-img,
+.pptx-slide-card > .doc-shape-container,
+.pptx-slide-card > .doc-chart-container,
+.pptx-slide-card > .doc-note-card,
+.pptx-slide-card > .doc-interactive-note,
+.pptx-slide-card > table.doc-table,
+.pptx-slide-card > [style*="position: absolute"],
+.pptx-slide-card > [style*="position:absolute"] {
+  flex-shrink: 0 !important;
+  margin: 0 !important;
+}
+.pptx-slide-card > [data-wrap="slide-free"] {
+  position: absolute !important;
+}
+
+.pptx-slide-card > .slide-freeform-rect,
+.pptx-slide-card > .slide-nested-card,
+.pptx-slide-card > .slide-title-box,
+.pptx-slide-card > .slide-content-box {
+  cursor: move;
+}
+
+.pptx-slide-card > p.ppt-flow-line {
+  margin: 0 !important;
+  width: 100%;
+  align-self: flex-start;
+  text-align: left;
+  line-height: 1.4;
+}
+
+.pptx-slide-card .ppt-free-text,
+.pptx-slide-card .ppt-free-text:hover,
+.pptx-slide-card .ppt-free-text:focus,
+.pptx-slide-card .ppt-free-text:focus-within {
+  border: 0 none transparent !important;
+  outline: 0 none transparent !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  cursor: text !important;
+  user-select: text !important;
+  -webkit-user-select: text !important;
 }
 
 /* Ensure all editable content inside PPT slides shows proper text cursor and allows text selection (Bug 6 & h.txt Issue 1) */
@@ -3554,87 +3599,6 @@ body.df-focus-mode .tab-bar:hover {
   font-style: italic;
 }
 
-/* 13. Dual-Pane Split Window Layout (Issue 2) */
-body.has-split-window .main-content {
-  display: flex !important;
-  flex-direction: column !important;
-  overflow: hidden !important;
-}
-
-body.has-split-window .editor-wrap {
-  position: relative !important;
-  inset: auto !important;
-  height: 50% !important;
-  min-height: 80px !important;
-  flex: 1 1 50% !important;
-  overflow-y: auto !important;
-  border-bottom: 2px solid var(--accent, #0284c7) !important;
-}
-
-.split-divider-bar {
-  display: none;
-  height: 8px;
-  background: var(--border);
-  cursor: row-resize;
-  width: 100%;
-  flex-shrink: 0;
-  z-index: 100;
-  transition: background 0.15s ease;
-  position: relative;
-  align-items: center;
-  justify-content: center;
-}
-
-.split-divider-bar:hover,
-.split-divider-bar.dragging {
-  background: var(--accent, #0284c7) !important;
-}
-
-.split-divider-bar::after {
-  content: '';
-  width: 32px;
-  height: 3px;
-  background: var(--text-muted);
-  border-radius: 2px;
-  opacity: 0.7;
-}
-
-body.has-split-window .split-divider-bar {
-  display: flex !important;
-}
-
-.split-mirror-pane {
-  display: none;
-  width: 100%;
-  height: 50%;
-  min-height: 80px;
-  flex: 1 1 50%;
-  overflow-y: auto;
-  overflow-x: auto;
-  background: var(--bg-primary, #0f172a);
-  padding: 24px 16px;
-  box-sizing: border-box;
-  -webkit-overflow-scrolling: touch;
-}
-
-body.has-split-window .split-mirror-pane {
-  display: flex !important;
-  flex-direction: column;
-  align-items: center;
-}
-
-.split-mirror-pane .editor-page {
-  background: #ffffff;
-  color: #1a1a1a !important;
-  width: 816px;
-  max-width: 100%;
-  margin: 0 auto;
-  padding: 48px 48px;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.15);
-  border-radius: 3px;
-  min-height: 400px;
-}
-
 /* 14. Full Size Editor Layout Mode (Issue 1b & Microsoft Word Full Canvas) */
 .editor-wrap.full-size-active {
   padding: 0 !important;
@@ -4835,8 +4799,6 @@ tr.excel-page-break-bottom td {
   body.print-pptx-mode .read-mode-action-bar,
   body.print-pptx-mode #wordpageApp,
   body.print-pptx-mode #pdfWrap,
-  body.print-pptx-mode #splitDividerBar,
-  body.print-pptx-mode #splitMirrorPane,
   body.print-pptx-mode #pptxSlideSidebar,
   body.print-pptx-mode .pptx-slide-sidebar,
   body.print-pptx-mode .slide-quick-action-bar,
@@ -5380,16 +5342,6 @@ tr.excel-page-break-bottom td {
 #wordpageApp .page .doc-watermark-overlay[data-wm-pos="bottom"] {
   align-items: flex-end;
   padding-bottom: 80px;
-}
-
-body.has-split-window.docx-mode #wordpageApp {
-  position: relative !important;
-  inset: auto !important;
-  height: 50% !important;
-  min-height: 80px !important;
-  flex: 1 1 50% !important;
-  overflow-y: auto !important;
-  border-bottom: 2px solid var(--accent, #0284c7) !important;
 }
 
 @media (max-width: 768px) {

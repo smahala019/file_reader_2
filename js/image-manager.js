@@ -169,6 +169,35 @@
       showToast('Image failed to load — please verify URL or file', 'error');
     }, { once: true });
 
+    if (window.DocFlow?.isPptxDocument?.()) {
+      const curSlide = window.DocFlow?.getCurrentSlideWrapper?.() || document.querySelector('.pptx-slide-wrapper.active-slide') || document.querySelector('.pptx-slide-card');
+      const slideCard = curSlide ? (curSlide.classList.contains('pptx-slide-card') ? curSlide : curSlide.querySelector('.pptx-slide-card')) : null;
+      if (slideCard) {
+        const defaultW = Math.min(260, Math.max(130, Math.round((slideCard.clientWidth || 720) * 0.36)));
+        img.className = 'ppt-slide-embedded-img';
+        img.removeAttribute('loading');
+        img.dataset.wrap = 'slide-free';
+        delete img.dataset.align;
+        img.style.setProperty('margin', '0', 'important');
+        img.style.display = 'block';
+        img.style.maxWidth = '85%';
+        img.style.maxHeight = '260px';
+        img.style.height = 'auto';
+        img.style.borderRadius = '6px';
+        img.style.cursor = 'move';
+        if (!widthPercent) img.style.width = defaultW + 'px';
+        if (window.DocFlow.placePptSlideElement) {
+          window.DocFlow.placePptSlideElement(slideCard, img, { defaultW, defaultH: 180 });
+        } else {
+          slideCard.appendChild(img);
+        }
+        attachImageListeners(img);
+        selectImage(img);
+        window.DocFlow.Editor?.notifyChange?.();
+        return img;
+      }
+    }
+
     // Insert into document using safe cursor insertion
     window.DocFlow.Editor.insertNodeAtCursor(img);
     attachImageListeners(img);
@@ -760,12 +789,59 @@
 
     let isMoving = false;
     let ghostIndicator = null;
+    let pptMoveState = null;
+
+    const getImgMoveCoords = (e) => ({
+      clientX: e.clientX ?? (e.touches?.[0]?.clientX ?? e.changedTouches?.[0]?.clientX),
+      clientY: e.clientY ?? (e.touches?.[0]?.clientY ?? e.changedTouches?.[0]?.clientY)
+    });
+
+    const startImgMove = (clientX, clientY) => {
+      isMoving = true;
+      moveHandle.style.pointerEvents = 'none';
+      const slideCard = img.closest('.pptx-slide-card');
+      if (slideCard) {
+        const cRect = slideCard.getBoundingClientRect();
+        const iRect = img.getBoundingClientRect();
+        if (getComputedStyle(img).position !== 'absolute') {
+          if (!img.style.width || img.style.width === '100%') {
+            img.style.width = Math.max(40, Math.round(iRect.width)) + 'px';
+          }
+          img.style.position = 'absolute';
+          img.style.left = Math.round(iRect.left - cRect.left) + 'px';
+          img.style.top = Math.round(iRect.top - cRect.top) + 'px';
+          img.style.margin = '0';
+        }
+        pptMoveState = {
+          slideCard,
+          startX: clientX || iRect.left,
+          startY: clientY || iRect.top,
+          startLeft: parseFloat(img.style.left) || 0,
+          startTop: parseFloat(img.style.top) || 0
+        };
+      } else {
+        pptMoveState = null;
+      }
+    };
 
     const onDragMove = e => {
       if (!isMoving) return;
-      const clientX = e.clientX || (e.touches && e.touches[0].clientX);
-      const clientY = e.clientY || (e.touches && e.touches[0].clientY);
-      if (!clientX || !clientY) return;
+      const { clientX, clientY } = getImgMoveCoords(e);
+      if (clientX == null || clientY == null) return;
+
+      if (pptMoveState && pptMoveState.slideCard) {
+        const nextLeft = pptMoveState.startLeft + (clientX - pptMoveState.startX);
+        const nextTop = pptMoveState.startTop + (clientY - pptMoveState.startY);
+        if (window.DocFlow?.dragPptSlideElementTo) {
+          window.DocFlow.dragPptSlideElementTo(pptMoveState.slideCard, img, nextLeft, nextTop);
+        } else {
+          img.style.left = Math.round(nextLeft) + 'px';
+          img.style.top = Math.round(nextTop) + 'px';
+        }
+        positionAllHandles(img);
+        if (activeImageToolbar) positionImageToolbar(img, activeImageToolbar);
+        return;
+      }
 
       moveHandle.style.left = (clientX - 13) + 'px';
       moveHandle.style.top = (clientY - 13) + 'px';
@@ -816,8 +892,17 @@
       document.removeEventListener('touchmove', onDragMove);
       document.removeEventListener('touchend', onDragEnd);
 
-      const clientX = e.clientX || (e.changedTouches && e.changedTouches[0].clientX);
-      const clientY = e.clientY || (e.changedTouches && e.changedTouches[0].clientY);
+      const { clientX, clientY } = getImgMoveCoords(e);
+
+      if (pptMoveState && pptMoveState.slideCard) {
+        pptMoveState = null;
+        positionAllHandles(img);
+        if (activeImageToolbar) positionImageToolbar(img, activeImageToolbar);
+        window.DocFlow.Editor?.notifyChange();
+        window.DocFlow.Editor?.saveSnapshot?.(true);
+        showToast('Element arranged on slide', 'success');
+        return;
+      }
 
       const excelContainer = document.querySelector('.excel-spreadsheet-container');
       const isOverExcel = excelContainer && (
@@ -883,16 +968,15 @@
     moveHandle.addEventListener('mousedown', e => {
       e.preventDefault();
       e.stopPropagation();
-      isMoving = true;
-      moveHandle.style.pointerEvents = 'none';
+      startImgMove(e.clientX, e.clientY);
       document.addEventListener('mousemove', onDragMove);
       document.addEventListener('mouseup', onDragEnd);
     });
 
     moveHandle.addEventListener('touchstart', e => {
       e.stopPropagation();
-      isMoving = true;
-      moveHandle.style.pointerEvents = 'none';
+      const t = e.touches && e.touches[0];
+      startImgMove(t ? t.clientX : 0, t ? t.clientY : 0);
       document.addEventListener('touchmove', onDragMove, { passive: true });
       document.addEventListener('touchend', onDragEnd);
     });
@@ -1372,13 +1456,82 @@
   }
 
   function attachImageListeners(img) {
-    img.setAttribute('draggable', 'true');
+    if (img.dataset.dfImgBound === 'true') return;
+    img.dataset.dfImgBound = 'true';
+    img.setAttribute('draggable', img.closest('.pptx-slide-card') ? 'false' : 'true');
+    let suppressClickSelect = false;
+
     img.addEventListener('click', e => {
       e.stopPropagation();
+      if (suppressClickSelect) {
+        suppressClickSelect = false;
+        return;
+      }
       selectImage(img);
     });
 
+    // Direct drag inside PPT slide cards (avoids browser ghost drag & inserts cleanly)
+    img.addEventListener('mousedown', e => {
+      const slideCard = img.closest('.pptx-slide-card');
+      if (!slideCard || e.detail >= 2) return;
+      e.preventDefault();
+      e.stopPropagation();
+      selectImage(img);
+
+      const cRect = slideCard.getBoundingClientRect();
+      const iRect = img.getBoundingClientRect();
+      if (getComputedStyle(img).position !== 'absolute') {
+        if (!img.style.width || img.style.width === '100%') {
+          img.style.width = Math.max(40, Math.round(iRect.width)) + 'px';
+        }
+        img.style.position = 'absolute';
+        img.style.left = Math.round(iRect.left - cRect.left) + 'px';
+        img.style.top = Math.round(iRect.top - cRect.top) + 'px';
+        img.style.margin = '0';
+      }
+
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const startLeft = parseFloat(img.style.left) || 0;
+      const startTop = parseFloat(img.style.top) || 0;
+      let moved = false;
+
+      const onMove = mv => {
+        const dx = mv.clientX - startX;
+        const dy = mv.clientY - startY;
+        if (!moved && Math.abs(dx) < 3 && Math.abs(dy) < 3) return;
+        moved = true;
+        if (window.DocFlow?.dragPptSlideElementTo) {
+          window.DocFlow.dragPptSlideElementTo(slideCard, img, startLeft + dx, startTop + dy);
+        } else {
+          img.style.left = Math.round(startLeft + dx) + 'px';
+          img.style.top = Math.round(startTop + dy) + 'px';
+        }
+        positionAllHandles(img);
+        if (activeImageToolbar) positionImageToolbar(img, activeImageToolbar);
+      };
+
+      const onUp = () => {
+        document.removeEventListener('mousemove', onMove);
+        document.removeEventListener('mouseup', onUp);
+        if (moved) {
+          suppressClickSelect = true;
+          positionAllHandles(img);
+          if (activeImageToolbar) positionImageToolbar(img, activeImageToolbar);
+          window.DocFlow.Editor?.notifyChange?.();
+          window.DocFlow.Editor?.saveSnapshot?.(true);
+        }
+      };
+
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onUp);
+    });
+
     img.addEventListener('dragstart', e => {
+      if (img.closest('.pptx-slide-card')) {
+        e.preventDefault();
+        return;
+      }
       e.dataTransfer.setData('text/plain', 'image-move');
       window._movingImg = img;
     });
@@ -1708,12 +1861,26 @@
 
     let isMoving = false;
     let ghostIndicator = null;
+    let pptLineMoveState = null;
 
     const onLineMove = e => {
       if (!isMoving) return;
-      const clientX = e.clientX || (e.touches && e.touches[0].clientX);
-      const clientY = e.clientY || (e.touches && e.touches[0].clientY);
-      if (!clientX || !clientY) return;
+      const clientX = e.clientX ?? (e.touches && e.touches[0].clientX);
+      const clientY = e.clientY ?? (e.touches && e.touches[0].clientY);
+      if (clientX == null || clientY == null) return;
+
+      if (pptLineMoveState && pptLineMoveState.slideCard) {
+        const nextLeft = pptLineMoveState.startLeft + (clientX - pptLineMoveState.startX);
+        const nextTop = pptLineMoveState.startTop + (clientY - pptLineMoveState.startY);
+        if (window.DocFlow?.dragPptSlideElementTo) {
+          window.DocFlow.dragPptSlideElementTo(pptLineMoveState.slideCard, line, nextLeft, nextTop);
+        } else {
+          line.style.left = Math.round(nextLeft) + 'px';
+          line.style.top = Math.round(nextTop) + 'px';
+        }
+        positionLineHandles(line);
+        return;
+      }
 
       moveHandle.style.left = (clientX - 14) + 'px';
       moveHandle.style.top = (clientY - 14) + 'px';
@@ -1761,6 +1928,15 @@
       document.removeEventListener('touchmove', onLineMove);
       document.removeEventListener('touchend', onLineMoveEnd);
 
+      if (pptLineMoveState && pptLineMoveState.slideCard) {
+        pptLineMoveState = null;
+        positionLineHandles(line);
+        window.DocFlow.Editor?.notifyChange();
+        window.DocFlow.Editor?.saveSnapshot?.(true);
+        showToast('Element arranged on slide', 'success');
+        return;
+      }
+
       const editor = getImgDocContainer();
       if (ghostIndicator && ghostIndicator.parentNode) {
         ghostIndicator.parentNode.insertBefore(line, ghostIndicator);
@@ -1788,6 +1964,26 @@
     moveHandle.addEventListener('mousedown', e => {
       e.preventDefault();
       e.stopPropagation();
+      const slideCard = line.closest('.pptx-slide-card');
+      if (slideCard) {
+        const cRect = slideCard.getBoundingClientRect();
+        const lRect = line.getBoundingClientRect();
+        if (getComputedStyle(line).position !== 'absolute') {
+          line.style.position = 'absolute';
+          line.style.left = Math.round(lRect.left - cRect.left) + 'px';
+          line.style.top = Math.round(lRect.top - cRect.top) + 'px';
+          line.style.margin = '0';
+        }
+        pptLineMoveState = {
+          slideCard,
+          startX: e.clientX,
+          startY: e.clientY,
+          startLeft: parseFloat(line.style.left) || 0,
+          startTop: parseFloat(line.style.top) || 0
+        };
+      } else {
+        pptLineMoveState = null;
+      }
       isMoving = true;
       moveHandle.style.pointerEvents = 'none';
       document.addEventListener('mousemove', onLineMove);
@@ -1796,6 +1992,27 @@
 
     moveHandle.addEventListener('touchstart', e => {
       e.stopPropagation();
+      const t = e.touches && e.touches[0];
+      const slideCard = line.closest('.pptx-slide-card');
+      if (slideCard) {
+        const cRect = slideCard.getBoundingClientRect();
+        const lRect = line.getBoundingClientRect();
+        if (getComputedStyle(line).position !== 'absolute') {
+          line.style.position = 'absolute';
+          line.style.left = Math.round(lRect.left - cRect.left) + 'px';
+          line.style.top = Math.round(lRect.top - cRect.top) + 'px';
+          line.style.margin = '0';
+        }
+        pptLineMoveState = {
+          slideCard,
+          startX: t ? t.clientX : lRect.left,
+          startY: t ? t.clientY : lRect.top,
+          startLeft: parseFloat(line.style.left) || 0,
+          startTop: parseFloat(line.style.top) || 0
+        };
+      } else {
+        pptLineMoveState = null;
+      }
       isMoving = true;
       moveHandle.style.pointerEvents = 'none';
       document.addEventListener('touchmove', onLineMove, { passive: true });
@@ -2170,6 +2387,8 @@
   }
 
   function attachShapeListeners(shape) {
+    if (shape.dataset.dfShapeBound === 'true') return;
+    shape.dataset.dfShapeBound = 'true';
     shape.setAttribute('draggable', 'false');
     shape.addEventListener('click', e => {
       if (selectedImage !== shape) {
@@ -2183,6 +2402,12 @@
     shape.addEventListener('dblclick', e => {
       if (e.target.closest('.doc-shape-text-editor')) return;
       e.stopPropagation();
+      if (shape.closest('.pptx-slide-card')) {
+        if (!shape.classList.contains('doc-chart-container')) {
+          addOrEditTextInShape(shape);
+        }
+        return;
+      }
       if (window.DocFlow.Editor?.writeAfterElement) {
         window.DocFlow.Editor.writeAfterElement(shape);
       } else {
@@ -2190,17 +2415,28 @@
       }
     });
 
-    // Support dragging shape directly in Excel
+    // Support dragging shape/chart directly in Excel OR PowerPoint slide cards
     let isDragging = false, startX = 0, startY = 0, initLeft = 0, initTop = 0;
     shape.addEventListener('mousedown', e => {
-      if (e.target.closest('.df-img-handle, .df-img-move-handle, .df-img-toolbar')) return;
+      if (e.target.closest('.df-img-handle, .df-img-move-handle, .df-img-toolbar, .doc-shape-text-editor')) return;
       const excelContainer = document.querySelector('.excel-spreadsheet-container');
-      if (!excelContainer || !excelContainer.contains(shape)) return;
+      const pptSlideCard = shape.closest('.pptx-slide-card');
+      const inExcel = !!(excelContainer && excelContainer.contains(shape));
+      const inPpt = !!pptSlideCard;
+      if (!inExcel && !inPpt) return;
 
       selectImage(shape);
       isDragging = true;
       startX = e.clientX;
       startY = e.clientY;
+      if (inPpt && getComputedStyle(shape).position !== 'absolute') {
+        const cRect = pptSlideCard.getBoundingClientRect();
+        const sRect = shape.getBoundingClientRect();
+        shape.style.position = 'absolute';
+        shape.style.left = Math.round(sRect.left - cRect.left) + 'px';
+        shape.style.top = Math.round(sRect.top - cRect.top) + 'px';
+        shape.style.margin = '0';
+      }
       initLeft = parseFloat(shape.style.left) || 0;
       initTop = parseFloat(shape.style.top) || 0;
       e.preventDefault();
@@ -2210,9 +2446,14 @@
         if (!isDragging) return;
         const dx = me.clientX - startX;
         const dy = me.clientY - startY;
-        shape.style.left = (initLeft + dx) + 'px';
-        shape.style.top = (initTop + dy) + 'px';
+        if (inPpt && window.DocFlow?.dragPptSlideElementTo) {
+          window.DocFlow.dragPptSlideElementTo(pptSlideCard, shape, initLeft + dx, initTop + dy);
+        } else {
+          shape.style.left = (initLeft + dx) + 'px';
+          shape.style.top = (initTop + dy) + 'px';
+        }
         positionAllHandles(shape);
+        if (activeImageToolbar) positionImageToolbar(shape, activeImageToolbar);
       };
 
       const onMouseUp = me => {
@@ -2220,6 +2461,14 @@
         isDragging = false;
         document.removeEventListener('mousemove', onMouseMove);
         document.removeEventListener('mouseup', onMouseUp);
+
+        if (inPpt) {
+          positionAllHandles(shape);
+          if (activeImageToolbar) positionImageToolbar(shape, activeImageToolbar);
+          window.DocFlow.Editor?.notifyChange();
+          window.DocFlow.Editor?.saveSnapshot?.(true);
+          return;
+        }
 
         // Snap and adjust dimensions to fit destination cell
         const cell = document.elementFromPoint(me.clientX, me.clientY)?.closest('.excel-grid-table td');
@@ -2543,21 +2792,29 @@
     const isPpt = !!activeSlide && (document.body.classList.contains('slide-deck-mode') || window.DocFlow?.isPptxDocument?.());
 
     if (isPpt && activeSlide) {
-      const slideContent = activeSlide.querySelector('.pptx-slide-content') || activeSlide.querySelector('.pptx-slide-card') || activeSlide;
+      const slideCard = activeSlide.classList.contains('pptx-slide-card')
+        ? activeSlide
+        : (activeSlide.querySelector('.pptx-slide-card') || activeSlide.querySelector('.pptx-slide-content') || activeSlide);
       const temp = document.createElement('div');
       temp.innerHTML = shapeHtml;
       const node = temp.firstElementChild;
       if (node) {
-        node.style.position = 'absolute';
-        node.style.left = '60px';
-        node.style.top = '60px';
-        node.style.zIndex = '10';
-        slideContent.appendChild(node);
+        node.style.margin = '0';
+        node.style.cursor = 'move';
+        if (window.DocFlow?.placePptSlideElement) {
+          window.DocFlow.placePptSlideElement(slideCard, node, { defaultW: w, defaultH: h });
+        } else {
+          node.style.position = 'absolute';
+          node.style.left = '60px';
+          node.style.top = '60px';
+          node.style.zIndex = '15';
+          slideCard.appendChild(node);
+        }
         window.DocFlow.Editor?.notifyChange();
         setTimeout(() => {
           attachShapeListeners(node);
           selectImage(node);
-        }, 50);
+        }, 30);
         return;
       }
     }

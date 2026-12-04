@@ -1668,12 +1668,23 @@
           const card = curSlide ? (curSlide.classList.contains('pptx-slide-card') ? curSlide : curSlide.querySelector('.pptx-slide-card')) : null;
           if (card) {
             saveSnapshot(true);
-            const contentBox = card.querySelector('.slide-content-box') || card;
-            contentBox.insertAdjacentHTML('beforeend', tableHtml);
+            const pptTableW = Math.min(440, Math.max(200, (card.clientWidth || 720) - 64));
+            const temp = document.createElement('div');
+            temp.innerHTML = tableHtml;
+            const tbl = temp.querySelector('table');
+            if (tbl) {
+              tbl.style.width = pptTableW + 'px';
+              tbl.style.margin = '0';
+              if (window.DocFlow?.placePptSlideElement) {
+                window.DocFlow.placePptSlideElement(card, tbl, { defaultW: pptTableW, defaultH: Math.max(90, rows * 36) });
+              } else {
+                card.appendChild(tbl);
+              }
+            }
             window.DocFlow.Editor?.notifyChange();
             window.DocFlow.Editor?.saveSnapshot?.(true);
             const hdrText = (includeRowHeader && includeColHeader) ? 'with row & column headers' : (includeRowHeader ? 'with row header' : (includeColHeader ? 'with column header' : 'table'));
-            showToast(`Inserted ${rows}×${cols} ${hdrText} into slide`, 'success');
+            showToast(`Inserted ${rows}×${cols} ${hdrText} onto slide (drag handle to arrange)`, 'success');
             return;
           }
         }
@@ -1892,12 +1903,30 @@
       onCornerStart(e.touches[0].clientX, e.touches[0].clientY);
     }, { passive: false });
 
+    let startTableDragX = 0, startTableDragY = 0, startTableLeft = 0, startTableTop = 0, movingPptSlideCard = null;
+
     // Move handle mousedown & touchstart
-    const onMoveStart = () => {
+    const onMoveStart = (clientX, clientY) => {
       if (!activeTable) return;
       isTableMoving = true;
       lockScrollDuringResize();
       tableMoveHandle.style.pointerEvents = 'none';
+      movingPptSlideCard = activeTable.closest('.pptx-slide-card');
+      if (movingPptSlideCard) {
+        const cRect = movingPptSlideCard.getBoundingClientRect();
+        const tRect = activeTable.getBoundingClientRect();
+        if (getComputedStyle(activeTable).position !== 'absolute') {
+          activeTable.style.width = Math.min(Math.round(tRect.width), Math.max(160, movingPptSlideCard.clientWidth - 28)) + 'px';
+          activeTable.style.position = 'absolute';
+          activeTable.style.left = Math.round(tRect.left - cRect.left) + 'px';
+          activeTable.style.top = Math.round(tRect.top - cRect.top) + 'px';
+          activeTable.style.margin = '0';
+        }
+        startTableDragX = clientX || tRect.left;
+        startTableDragY = clientY || tRect.top;
+        startTableLeft = parseFloat(activeTable.style.left) || 0;
+        startTableTop = parseFloat(activeTable.style.top) || 0;
+      }
       saveSnapshot(true);
       document.body.style.cursor = 'move';
       document.body.style.userSelect = 'none';
@@ -2081,7 +2110,7 @@
       e.preventDefault();
       e.stopPropagation();
       selectTable(activeTable);
-      onMoveStart();
+      onMoveStart(e.clientX, e.clientY);
     });
 
     tableMoveHandle.addEventListener('touchstart', e => {
@@ -2089,7 +2118,7 @@
       e.preventDefault();
       e.stopPropagation();
       selectTable(activeTable);
-      onMoveStart();
+      onMoveStart(e.touches[0].clientX, e.touches[0].clientY);
     }, { passive: false });
 
     tableMoveHandle.addEventListener('click', e => {
@@ -2222,6 +2251,18 @@
       }
 
       if (isTableMoving && activeTable) {
+        if (movingPptSlideCard) {
+          const nextLeft = startTableLeft + (clientX - startTableDragX);
+          const nextTop = startTableTop + (clientY - startTableDragY);
+          if (window.DocFlow?.dragPptSlideElementTo) {
+            window.DocFlow.dragPptSlideElementTo(movingPptSlideCard, activeTable, nextLeft, nextTop);
+          } else {
+            activeTable.style.left = Math.round(nextLeft) + 'px';
+            activeTable.style.top = Math.round(nextTop) + 'px';
+          }
+          positionTableHandles(activeTable);
+          return true;
+        }
         tableMoveHandle.style.left = (clientX - 12) + 'px';
         tableMoveHandle.style.top = (clientY - 12) + 'px';
 
@@ -2567,6 +2608,15 @@
       if (isTableMoving) {
         isTableMoving = false;
         tableMoveHandle.style.pointerEvents = 'auto';
+
+        if (movingPptSlideCard) {
+          movingPptSlideCard = null;
+          notifyChange();
+          saveSnapshot(true);
+          if (activeTable) positionTableHandles(activeTable);
+          showToast('Table arranged on slide', 'success');
+          return;
+        }
 
         const activeRoot = getActiveDocContainer();
         if (tableGhostIndicator && tableGhostIndicator.parentNode && activeTable) {
@@ -3981,35 +4031,38 @@
       if (!editor) return;
       const wrap = $('#editorWrap') || editor.parentElement;
 
-      function findVisualTarget(clientX, clientY, target, page) {
+      function findVisualTarget(clientX, clientY, target, page, strictHitOnly = false) {
+        const visualSelector = '.doc-shape-container, .doc-chart-container, .doc-table, table:not(.excel-grid-table), img, .onenote-sticky-note, .doc-interactive-note, .doc-custom-note, .doc-note-card, hr, .doc-line-separator';
         // 1. Direct target or parent
-        let visual = (target && target.closest?.('.doc-shape-container, .doc-chart-container, .doc-table, table:not(.excel-grid-table), img, .onenote-sticky-note, .doc-interactive-note, .doc-custom-note, hr, .doc-line-separator'));
+        let visual = (target && target.closest?.(visualSelector));
         if (visual && isNodeInActiveDoc(visual)) return visual;
 
         // 2. Element from point
         if (document.elementFromPoint) {
           const elAtPoint = document.elementFromPoint(clientX, clientY);
-          visual = elAtPoint?.closest?.('.doc-shape-container, .doc-chart-container, .doc-table, table:not(.excel-grid-table), img, .onenote-sticky-note, .doc-interactive-note, .doc-custom-note, hr, .doc-line-separator');
+          visual = elAtPoint?.closest?.(visualSelector);
           if (visual && isNodeInActiveDoc(visual)) return visual;
         }
 
-        // 3. Active selected image / shape proximity
+        if (strictHitOnly) return null;
+
+        // 3. Active selected image / shape proximity (tighter bounds so open-space clicks aren't hijacked)
         const selectedImg = window.DocFlow.ImageManager?.getSelectedImage?.();
         if (selectedImg && isNodeInActiveDoc(selectedImg)) {
           const sRect = selectedImg.getBoundingClientRect();
-          if (clientX >= sRect.left - 40 && clientX <= sRect.right + 250 && clientY >= sRect.top - 60 && clientY <= sRect.bottom + 60) {
+          if (clientX >= sRect.left - 16 && clientX <= sRect.right + 80 && clientY >= sRect.top - 16 && clientY <= sRect.bottom + 16) {
             return selectedImg;
           }
         }
 
-        // 4. Proximity check: Tapped to the right of or just below a visual element
+        // 4. Proximity check: Tapped close to the right of or just below a standalone visual element
         const container = page || getActiveDocRoot() || editor;
-        const allVisuals = Array.from(container.querySelectorAll('.doc-shape-container, .doc-chart-container, .doc-table, table:not(.excel-grid-table), img, .onenote-sticky-note, .doc-interactive-note, .doc-custom-note'));
+        const allVisuals = Array.from(container.querySelectorAll('.doc-shape-container, .doc-chart-container, .doc-table, table:not(.excel-grid-table), img, .onenote-sticky-note, .doc-interactive-note, .doc-custom-note, .doc-note-card'));
         for (let i = allVisuals.length - 1; i >= 0; i--) {
           const v = allVisuals[i];
           const r = v.getBoundingClientRect();
-          const isToRight = (clientY >= r.top - 12 && clientY <= r.bottom + 12 && clientX >= r.left - 10);
-          const isJustBelow = (clientY >= r.bottom && clientY <= r.bottom + 70 && clientX >= r.left - 20 && clientX <= r.right + 200);
+          const isToRight = (clientY >= r.top - 6 && clientY <= r.bottom + 6 && clientX >= r.right && clientX <= r.right + 90);
+          const isJustBelow = (clientY >= r.bottom && clientY <= r.bottom + 24 && clientX >= r.left - 10 && clientX <= r.right + 40);
           if (isToRight || isJustBelow) {
             return v;
           }
@@ -4017,51 +4070,175 @@
         return null;
       }
 
+      const measureCanvas = document.createElement('canvas');
+      const measureCtx = measureCanvas.getContext('2d');
+
+      function measureFontSpaceWidth(el, ch = '\u00A0') {
+        try {
+          const cs = getComputedStyle(el || editor);
+          if (measureCtx) {
+            measureCtx.font = `${cs.fontStyle || 'normal'} ${cs.fontWeight || '400'} ${cs.fontSize || '16px'} ${cs.fontFamily || 'sans-serif'}`;
+            const w = measureCtx.measureText(ch.repeat(8)).width / 8;
+            if (w > 1) return w;
+          }
+        } catch (_) {}
+        return ch === ' ' ? 8.4 : 5;
+      }
+
+      function getRangeVisualRect(r) {
+        if (!r) return null;
+        try {
+          const rects = r.getClientRects?.();
+          if (rects && rects.length > 0 && (rects[0].width > 0 || rects[0].height > 0)) {
+            return rects[rects.length - 1];
+          }
+          const rect = r.getBoundingClientRect();
+          if (rect && (rect.height > 0 || rect.left > 0 || rect.top > 0)) return rect;
+        } catch (_) {}
+        return null;
+      }
+
+      function caretFromCoords(clientX, clientY) {
+        let range = null;
+        if (document.caretRangeFromPoint) {
+          range = document.caretRangeFromPoint(clientX, clientY);
+        } else if (document.caretPositionFromPoint) {
+          const pos = document.caretPositionFromPoint(clientX, clientY);
+          if (pos) {
+            range = document.createRange();
+            range.setStart(pos.offsetNode, pos.offset);
+            range.collapse(true);
+          }
+        }
+        return range;
+      }
+
+      function fillSpacesInEmptyBlock(blockEl, targetIndentPx, spaceW) {
+        const count = Math.max(1, Math.min(200, Math.round(targetIndentPx / Math.max(3, spaceW))));
+        const textNode = document.createTextNode('\u00A0'.repeat(count));
+        blockEl.innerHTML = '';
+        blockEl.appendChild(textNode);
+        return { node: textNode, offset: count };
+      }
+
+      function padHorizontalAtCaret(range, clientX, rightLimit, refEl, pageContainer) {
+        if (!range) return range;
+        const containerEl = range.startContainer.nodeType === Node.TEXT_NODE ? range.startContainer.parentElement : range.startContainer;
+        const block = containerEl?.closest?.('p, div, h1, h2, h3, h4, h5, h6, li, blockquote');
+        const spaceW = measureFontSpaceWidth(block || refEl, '\u00A0');
+        const clampedX = Math.min(rightLimit, clientX);
+
+        // Determine if hit block is an empty line (<p><br></p>)
+        if (block && block !== pageContainer && pageContainer.contains(block)) {
+          const rawText = (block.textContent || '').replace(/\u200B/g, '');
+          if (rawText.replace(/\u00A0/g, '').trim() === '' && !block.querySelector('img, svg, table')) {
+            const bRect = block.getBoundingClientRect();
+            const bCs = getComputedStyle(block);
+            const contentLeft = bRect.left + (parseFloat(bCs.paddingLeft) || 0);
+            const curSpaces = (rawText.match(/\u00A0/g) || []).length;
+            const curEndX = contentLeft + curSpaces * spaceW;
+            if (clampedX > curEndX + spaceW * 1.2) {
+              const targetIndent = Math.max(0, clampedX - contentLeft);
+              const { node, offset } = fillSpacesInEmptyBlock(block, targetIndent, spaceW);
+              const nr = document.createRange();
+              nr.setStart(node, offset);
+              nr.collapse(true);
+              return nr;
+            }
+          }
+        }
+
+        // Check non-empty line horizontal distance from caret end
+        let curRect = getRangeVisualRect(range);
+        if (!curRect && block) curRect = block.getBoundingClientRect();
+        if (!curRect) return range;
+        const curX = curRect.right || curRect.left;
+        const extraPx = clampedX - curX;
+        if (extraPx > Math.max(10, spaceW * 1.6)) {
+          const spacesCount = Math.max(1, Math.min(180, Math.round(extraPx / spaceW)));
+          const spaceStr = '\u00A0'.repeat(spacesCount);
+          const sc = range.startContainer;
+          if (sc.nodeType === Node.TEXT_NODE) {
+            const off = range.startOffset;
+            const val = sc.nodeValue || '';
+            sc.nodeValue = val.slice(0, off) + spaceStr + val.slice(off);
+            const nr = document.createRange();
+            nr.setStart(sc, off + spacesCount);
+            nr.collapse(true);
+            return nr;
+          } else {
+            const textNode = document.createTextNode(spaceStr);
+            try {
+              range.insertNode(textNode);
+              const nr = document.createRange();
+              nr.setStart(textNode, spacesCount);
+              nr.collapse(true);
+              return nr;
+            } catch (_) {}
+          }
+        }
+        return range;
+      }
+
       function performClickAndType(clientX, clientY, target, isTouchEvent = false) {
         if (window.DocFlow.currentMode !== 'edit') return;
         if (document.body.classList.contains('reading-mode')) return;
 
-        // Do not trigger in Excel spreadsheet mode or on UI controls / handles
-        if (document.querySelector('.excel-spreadsheet-container') || (target && target.closest('.excel-spreadsheet-container, .excel-grid-table'))) return;
-        if (target && target.closest('.quick-tools, .context-menu, .pptx-slide-sidebar, .tab-bar, .ribbon-container')) return;
+        // Do not trigger in Excel, PDF, or on UI controls / handles
+        if (window.DocFlow?.isExcelExtensionDoc?.() || document.querySelector('.excel-spreadsheet-container') || (target && target.closest('.excel-spreadsheet-container, .excel-grid-table'))) return;
+        if (window.DocFlow?.isPdfExtensionDoc?.()) return;
+        if (target && target.closest('.quick-tools, .context-menu, .pptx-slide-sidebar, .tab-bar, .ribbon-container, .df-img-toolbar, .df-resize-handle, .df-img-move-handle, .df-line-move-handle, .df-line-resize-handle, .df-table-move-handle')) return;
 
         // 1. PowerPoint Presentation Slides (PPTX / PPT)
         const slideCard = (target && target.closest('.pptx-slide-card')) || editor.querySelector('.pptx-slide-wrapper.active-slide .pptx-slide-card') || editor.querySelector('.pptx-slide-card');
-        if (slideCard && (document.body.classList.contains('slide-deck-mode') || editor.querySelector('.pptx-slide-card'))) {
-          // If double-clicking/tapping a visual element on the slide
-          const visualOnSlide = findVisualTarget(clientX, clientY, target, slideCard);
+        if (slideCard && (document.body.classList.contains('slide-deck-mode') || window.DocFlow?.isPptxDocument?.())) {
+          // Only match a direct visual element hit on slide (never hijack blank canvas beside images/shapes)
+          const visualOnSlide = findVisualTarget(clientX, clientY, target, slideCard, true);
           if (visualOnSlide && !visualOnSlide.closest('.slide-quick-action-bar')) {
-            writeAfterElement(visualOnSlide);
+            if (visualOnSlide.classList.contains('doc-table') || visualOnSlide.tagName === 'TABLE') {
+              const td = target?.closest?.('td, th') || visualOnSlide.querySelector('td, th');
+              if (td) {
+                const range = caretFromCoords(clientX, clientY) || document.createRange();
+                if (!range.startContainer || !td.contains(range.startContainer)) {
+                  range.selectNodeContents(td);
+                  range.collapse(false);
+                }
+                const sel = window.getSelection();
+                sel?.removeAllRanges();
+                sel?.addRange(range);
+                if (sel && sel.rangeCount) savedSelection = sel.getRangeAt(0).cloneRange();
+                focusEditor(true);
+              }
+            }
             return;
           }
 
-          // If double-clicking/tapping an editable element, card, rectangle, text box, paragraph, heading, etc.
-          const editableTarget = target && target.closest(
-            '.slide-nested-card, .slide-freeform-rect, .slide-title-box, .slide-content-box, .pptx-slide-title, .pptx-slide-body, p, h1, h2, h3, h4, h5, h6, li, blockquote'
+          // Remove stale empty borderless click-type slots before placing new caret
+          Array.from(slideCard.querySelectorAll('.ppt-free-text')).forEach(ft => {
+            if ((!target || !ft.contains(target)) && (ft.textContent || '').replace(/[\u00A0\u200B\s]/g, '') === '' && !ft.querySelector('img, svg, table')) {
+              ft.remove();
+            }
+          });
+
+          // Double/single-clicking inside an existing editable element or paragraph focuses at clicked line & column
+          const editableTarget = target && !target.classList?.contains('slide-placeholder-text') && target.closest(
+            '.slide-nested-card, .slide-freeform-rect, .slide-title-box, .slide-content-box, .pptx-slide-title, .pptx-slide-body, .ppt-free-text, p.ppt-flow-line'
           );
 
           if (editableTarget && editableTarget !== slideCard && !editableTarget.closest('.slide-quick-action-bar')) {
             editableTarget.contentEditable = 'true';
-            try { editableTarget.focus(); } catch (_) {}
+            try { editableTarget.focus({ preventScroll: true }); } catch (_) { try { editableTarget.focus(); } catch (__) {} }
 
             const sel = window.getSelection();
             if (sel) {
-              let range = null;
-              if (document.caretRangeFromPoint) {
-                range = document.caretRangeFromPoint(clientX, clientY);
-              } else if (document.caretPositionFromPoint) {
-                const pos = document.caretPositionFromPoint(clientX, clientY);
-                if (pos) {
-                  range = document.createRange();
-                  range.setStart(pos.offsetNode, pos.offset);
-                  range.collapse(true);
-                }
-              }
-              if (!range) {
+              const eRect = editableTarget.getBoundingClientRect();
+              let range = caretFromCoords(clientX, clientY);
+              if (!range || !editableTarget.contains(range.commonAncestorContainer)) {
                 range = document.createRange();
                 range.selectNodeContents(editableTarget);
                 range.collapse(false);
               }
+              range = padHorizontalAtCaret(range, clientX, eRect.right - 10, editableTarget, editableTarget);
               sel.removeAllRanges();
               sel.addRange(range);
               savedSelection = range.cloneRange();
@@ -4071,38 +4248,99 @@
             return;
           }
 
-          // Double-clicked on blank slide card background
-          const existingBox = slideCard.querySelector('.slide-content-box, .pptx-slide-body, .slide-title-box, p[contenteditable="true"]');
-          if (existingBox) {
-            existingBox.contentEditable = 'true';
-            try { existingBox.focus(); } catch (_) {}
-            const sel = window.getSelection();
-            if (sel) {
-              const range = document.createRange();
-              range.selectNodeContents(existingBox);
-              range.collapse(false);
-              sel.removeAllRanges();
-              sel.addRange(range);
-              savedSelection = range.cloneRange();
-            }
-            focusEditor(true);
-            notifyChange();
-            return;
-          }
-
+          // Clicked on slide canvas: place borderless typing caret at clicked (row, col) WITHOUT showing any text box!
+          slideCard.querySelector('.slide-placeholder-text')?.remove();
           const sRect = slideCard.getBoundingClientRect();
-          const clickX = Math.max(24, Math.min(sRect.width - 200, Math.round(clientX - sRect.left)));
-          const clickY = Math.max(24, Math.min(sRect.height - 50, Math.round(clientY - sRect.top)));
+          const csCard = getComputedStyle(slideCard);
+          const padLeft = parseFloat(csCard.paddingLeft) || 36;
+          const padRight = parseFloat(csCard.paddingRight) || 36;
+          const padTop = parseFloat(csCard.paddingTop) || 36;
+          const flowChildren = Array.from(slideCard.children).filter(c =>
+            getComputedStyle(c).position !== 'absolute' &&
+            !c.classList.contains('slide-placeholder-text') &&
+            !c.classList.contains('slide-overflow-warning')
+          );
+          const isCenteredOrRight = csCard.justifyContent === 'center' || csCard.justifyContent === 'flex-end' || csCard.textAlign === 'center';
+          const hasFixedBoxOrGrid = !!slideCard.querySelector('[style*="display:grid"], [style*="display: grid"], .slide-nested-card, .slide-freeform-rect, .slide-title-box, .slide-content-box');
+          const lastFlowRect = flowChildren.length ? flowChildren[flowChildren.length - 1].getBoundingClientRect() : null;
+          const isBelowFlow = !lastFlowRect || clientY >= lastFlowRect.bottom - 2;
 
           saveSnapshot(true);
-          const newBox = document.createElement('div');
-          newBox.className = 'slide-content-box pptx-slide-body';
-          newBox.contentEditable = 'true';
-          newBox.style.cssText = `position:absolute;left:${clickX}px;top:${clickY}px;min-width:160px;min-height:36px;outline:none;font-size:18px;color:var(--text-primary);z-index:15;padding:6px 10px;box-sizing:border-box;border:1.5px dashed var(--accent, #0284c7);border-radius:6px;`;
-          newBox.innerHTML = '<p><br></p>';
-          slideCard.appendChild(newBox);
+          const keptWrapTop = wrap ? wrap.scrollTop : null;
 
-          const p = newBox.querySelector('p') || newBox;
+          if (!isCenteredOrRight && !hasFixedBoxOrGrid && isBelowFlow) {
+            const fsCard = parseFloat(csCard.fontSize) || 16;
+            const lhRaw = parseFloat(csCard.lineHeight);
+            const stepPx = Number.isFinite(lhRaw) ? Math.max(18, Math.min(32, lhRaw)) : Math.max(20, Math.round(fsCard * 1.4));
+            const spaceW = measureFontSpaceWidth(slideCard, '\u00A0');
+            const fromY = lastFlowRect ? lastFlowRect.bottom : (sRect.top + padTop);
+            const clampedY = Math.min(clientY, sRect.bottom - padTop - stepPx);
+            const gapY = Math.max(0, clampedY - fromY);
+            const maxLines = Math.max(1, Math.floor(Math.max(stepPx, sRect.bottom - padTop - fromY) / stepPx));
+            const linesCount = Math.max(1, Math.min(maxLines, Math.floor(gapY / stepPx) + 1));
+
+            for (let i = 0; i < linesCount - 1; i++) {
+              const emptyP = document.createElement('p');
+              emptyP.className = 'ppt-flow-line';
+              emptyP.innerHTML = '<br>';
+              slideCard.appendChild(emptyP);
+            }
+
+            const targetP = document.createElement('p');
+            targetP.className = 'ppt-flow-line';
+            const rawIndent = clientX - (sRect.left + padLeft);
+            const maxIndent = Math.max(0, sRect.width - padLeft - padRight - 20);
+            const indent = Math.max(0, Math.min(Math.round(maxIndent), Math.round(rawIndent)));
+            let spaces = 0;
+            if (indent > 14) {
+              const info = fillSpacesInEmptyBlock(targetP, indent, spaceW);
+              spaces = info.offset;
+            } else {
+              targetP.innerHTML = '<br>';
+            }
+            slideCard.appendChild(targetP);
+
+            const r = document.createRange();
+            if (spaces > 0 && targetP.firstChild && targetP.firstChild.nodeType === Node.TEXT_NODE) {
+              r.setStart(targetP.firstChild, Math.min(spaces, targetP.firstChild.nodeValue.length));
+            } else {
+              r.setStart(targetP, 0);
+            }
+            r.collapse(true);
+            const sel = window.getSelection();
+            if (sel) {
+              sel.removeAllRanges();
+              sel.addRange(r);
+              savedSelection = r.cloneRange();
+            }
+            try { slideCard.focus({ preventScroll: true }); } catch (_) { slideCard.focus(); }
+            if (wrap && keptWrapTop !== null) wrap.scrollTop = keptWrapTop;
+            focusEditor(true);
+            notifyChange();
+            saveSnapshot(true);
+            return;
+          }
+
+          // Complex layout / beside existing boxes: create completely borderless, invisible text slot right at click coordinates
+          const clickX = Math.max(16, Math.min(Math.max(16, sRect.width - 140), Math.round(clientX - sRect.left)));
+          const clickY = Math.max(16, Math.min(Math.max(16, sRect.height - 36), Math.round(clientY - sRect.top)));
+          const maxBoxW = Math.max(120, Math.round(sRect.width - clickX - 16));
+
+          let maxZ = 15;
+          slideCard.querySelectorAll('[style*="z-index"]').forEach(el => {
+            const z = parseInt(el.style.zIndex, 10);
+            if (!isNaN(z) && z >= maxZ) maxZ = z + 1;
+          });
+
+          const freeSlot = document.createElement('div');
+          freeSlot.className = 'ppt-free-text';
+          freeSlot.contentEditable = 'true';
+          freeSlot.dataset.wrap = 'slide-free';
+          freeSlot.style.cssText = `position:absolute;left:${clickX}px;top:${clickY}px;min-width:12px;max-width:${maxBoxW}px;min-height:24px;margin:0;padding:0;border:0;outline:0;background:transparent;box-shadow:none;font-size:18px;color:var(--text-primary);z-index:${Math.min(90, maxZ)};box-sizing:border-box;text-align:left;`;
+          freeSlot.innerHTML = '<p style="margin:0;"><br></p>';
+          slideCard.appendChild(freeSlot);
+
+          const p = freeSlot.querySelector('p') || freeSlot;
           const range = document.createRange();
           range.setStart(p, 0);
           range.collapse(true);
@@ -4112,14 +4350,15 @@
             sel.addRange(range);
             savedSelection = range.cloneRange();
           }
-          newBox.focus();
+          try { freeSlot.focus({ preventScroll: true }); } catch (_) { freeSlot.focus(); }
+          if (wrap && keptWrapTop !== null) wrap.scrollTop = keptWrapTop;
           focusEditor(true);
           notifyChange();
           saveSnapshot(true);
           return;
         }
 
-        // 2. Flow Documents: DOCX, MD, HTML, TXT (Pages or continuous flow)
+        // 2. Flow Documents: DOCX, MD, HTML, TXT
         const clickedDocxPage = isDocxActive() ? (target && target.closest('.page')) : null;
         const page = (target && target.closest('.doc-flow, .page-sheet, .editor-page')) ||
           (clickedDocxPage && clickedDocxPage.querySelector('.doc-flow')) ||
@@ -4127,15 +4366,21 @@
         if (isDocxActive() && page.classList?.contains('doc-flow')) {
           window.DocEditor?.setActiveFlow?.(page);
         }
-        const focusFlowNoJump = (pNode) => {
-          const r = document.createRange();
-          r.setStart(pNode, 0);
-          r.collapse(true);
+
+        const scrollWrap = isDocxActive() ? getDocxWorkspace() : wrap;
+        const keptScrollTop = scrollWrap ? scrollWrap.scrollTop : null;
+        const preserveScroll = () => {
+          if (scrollWrap && keptScrollTop !== null) {
+            scrollWrap.scrollTop = keptScrollTop;
+          }
+        };
+
+        const focusFlowAtRange = (range) => {
           const s = window.getSelection();
-          if (s) {
+          if (s && range) {
             s.removeAllRanges();
-            s.addRange(r);
-            savedSelection = r.cloneRange();
+            s.addRange(range);
+            savedSelection = range.cloneRange();
           }
           if (isDocxActive() && page.classList?.contains('doc-flow')) {
             window.DocEditor?.setActiveFlow?.(page);
@@ -4144,50 +4389,174 @@
             try { editor.focus({ preventScroll: true }); } catch (_) { editor.focus(); }
             focusEditor(true);
           }
+          preserveScroll();
         };
+
+        const focusFlowNoJump = (pNode, spaceCount = 0) => {
+          const targetNode = pNode && pNode.isConnected ? pNode : ((isDocxActive() ? window.DocEditor?.getActiveFlow?.() : page)?.lastElementChild || page);
+          const r = document.createRange();
+          if (spaceCount > 0 && targetNode.firstChild && targetNode.firstChild.nodeType === Node.TEXT_NODE) {
+            r.setStart(targetNode.firstChild, Math.min(spaceCount, targetNode.firstChild.nodeValue.length));
+          } else {
+            r.setStart(targetNode, 0);
+          }
+          r.collapse(true);
+          focusFlowAtRange(r);
+        };
+
+        // 2A. Code / Plaintext <pre> view (HTML & Markdown editors)
+        const preEl = (!isDocxActive()) && ((target && target.closest('pre.html-code-view, pre.md-code-view')) || page.querySelector('pre.html-code-view, pre.md-code-view'));
+        if (preEl) {
+          saveSnapshot(true);
+          const preRect = preEl.getBoundingClientRect();
+          const csPre = getComputedStyle(preEl);
+          const prePadL = parseFloat(csPre.paddingLeft) || 0;
+          const prePadT = parseFloat(csPre.paddingTop) || 0;
+          const prePadR = parseFloat(csPre.paddingRight) || 0;
+          const fsPre = parseFloat(csPre.fontSize) || 14;
+          const lhPreRaw = parseFloat(csPre.lineHeight);
+          const lhPre = Number.isFinite(lhPreRaw) ? Math.max(14, lhPreRaw) : Math.max(16, Math.round(fsPre * 1.55));
+          const charW = measureFontSpaceWidth(preEl, 'M') || 8.4;
+
+          const contentTop = preRect.top + prePadT;
+          const contentLeft = preRect.left + prePadL;
+          const maxPreWidthCols = Math.max(20, Math.floor((preRect.width - prePadL - prePadR - 12) / charW));
+
+          const rawTxt = (preEl.textContent || '').replace(/\r\n/g, '\n');
+          const lines = rawTxt === '' ? [''] : rawTxt.split('\n');
+          const targetRow = Math.max(0, Math.min(300, Math.floor(Math.max(0, clientY - contentTop) / lhPre)));
+          const clickedCol = Math.max(0, Math.min(maxPreWidthCols, Math.round(Math.max(0, clientX - contentLeft) / charW)));
+
+          // Check if clicking within existing non-empty line text -> use exact caretRangeFromPoint when before line end
+          if (targetRow < lines.length && lines[targetRow].length > 0 && clickedCol <= lines[targetRow].length) {
+            const directPreRange = caretFromCoords(clientX, clientY);
+            if (directPreRange && preEl.contains(directPreRange.startContainer)) {
+              const rRect = getRangeVisualRect(directPreRange);
+              if (rRect && clientX <= rRect.right + charW * 1.1) {
+                focusFlowAtRange(directPreRange);
+                return;
+              }
+            }
+          }
+
+          let changed = false;
+          while (lines.length <= targetRow) {
+            lines.push('');
+            changed = true;
+          }
+          if (clickedCol > lines[targetRow].length) {
+            lines[targetRow] += ' '.repeat(clickedCol - lines[targetRow].length);
+            changed = true;
+          }
+
+          const finalCol = Math.min(clickedCol, lines[targetRow].length);
+          let flatOffset = finalCol;
+          for (let i = 0; i < targetRow; i++) {
+            flatOffset += lines[i].length + 1;
+          }
+
+          if (changed) {
+            preEl.textContent = lines.join('\n');
+          } else if (!preEl.firstChild) {
+            preEl.appendChild(document.createTextNode(''));
+          }
+
+          // Map flatOffset into preEl text node(s)
+          const walker = document.createTreeWalker(preEl, NodeFilter.SHOW_TEXT, null);
+          let remaining = flatOffset;
+          let targetNode = null;
+          let targetNodeOffset = 0;
+          let tNode = walker.nextNode();
+          while (tNode) {
+            const len = tNode.nodeValue.length;
+            if (remaining <= len) {
+              targetNode = tNode;
+              targetNodeOffset = remaining;
+              break;
+            }
+            remaining -= len;
+            tNode = walker.nextNode();
+          }
+          if (!targetNode) {
+            targetNode = document.createTextNode('');
+            preEl.appendChild(targetNode);
+            targetNodeOffset = 0;
+          }
+          const r = document.createRange();
+          r.setStart(targetNode, targetNodeOffset);
+          r.collapse(true);
+          focusFlowAtRange(r);
+          if (changed) {
+            notifyChange();
+            saveSnapshot(true);
+          }
+          return;
+        }
+
         const pageBody = page.closest?.('.page-body');
         const pRect = page.getBoundingClientRect();
         const bodyRect = pageBody ? pageBody.getBoundingClientRect() : pRect;
         const csPage = getComputedStyle(page);
         const rawPadLeft = parseFloat(csPage.paddingLeft);
+        const rawPadRight = parseFloat(csPage.paddingRight);
         const rawPadTop = parseFloat(csPage.paddingTop);
         const padLeft = page.classList?.contains('doc-flow')
           ? (Number.isFinite(rawPadLeft) ? rawPadLeft : 0)
           : (rawPadLeft || 24);
+        const padRight = page.classList?.contains('doc-flow')
+          ? (Number.isFinite(rawPadRight) ? rawPadRight : 0)
+          : (rawPadRight || 24);
         const padTop = page.classList?.contains('doc-flow')
           ? (Number.isFinite(rawPadTop) ? rawPadTop : 0)
           : (rawPadTop || 24);
+        const rightLimit = pRect.right - padRight - 14;
         const rawIndent = clientX - pRect.left - padLeft;
-        const maxIndent = isMobileView() ? Math.max(0, pRect.width - padLeft - 90) : Math.max(0, pRect.width - padLeft - 60);
+        const maxIndent = isMobileView() ? Math.max(0, pRect.width - padLeft - padRight - 40) : Math.max(0, pRect.width - padLeft - padRight - 24);
         const indent = Math.max(0, Math.min(Math.round(maxIndent), Math.round(rawIndent)));
+        const flowSpaceW = measureFontSpaceWidth(page, '\u00A0');
 
-        // Feature: Write After Any Shape, Image, Chart, Table, or Visual Element (User Request)
+        // Feature: Write After Any Shape, Image, Chart, Table, or Visual Element (when clicked on/right next to it)
         const visualTarget = findVisualTarget(clientX, clientY, target, page);
         if (visualTarget && isNodeInActiveDoc(visualTarget)) {
           writeAfterElement(visualTarget);
+          preserveScroll();
           return;
         }
 
-        // All direct content blocks in the page
-        const blocks = Array.from(page.querySelectorAll(':scope > p, :scope > div:not(.doc-page-break):not(.page-header):not(.page-footer), :scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > h5, :scope > h6, :scope > ul, :scope > ol, :scope > table, :scope > blockquote, :scope > section, :scope > img, :scope > .doc-shape-container, :scope > .doc-chart-container'));
+        // All direct block elements in the page
+        const blocks = Array.from(page.querySelectorAll(':scope > p, :scope > div:not(.doc-page-break):not(.page-header):not(.page-footer), :scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > h5, :scope > h6, :scope > ul, :scope > ol, :scope > table, :scope > blockquote, :scope > section, :scope > pre, :scope > img, :scope > .doc-shape-container, :scope > .doc-chart-container'));
 
         const measureStepPx = () => {
-          const sample = blocks[blocks.length - 1] || page.querySelector('p, div');
+          const sample = blocks[blocks.length - 1] || page.querySelector('p, div, pre');
           if (sample) {
             const sr = sample.getBoundingClientRect();
             const scs = getComputedStyle(sample);
             const mb = parseFloat(scs.marginBottom) || 0;
             if (sr.height > 8) return Math.max(16, Math.min(34, sr.height + mb));
           }
-          const flowCs = getComputedStyle(page);
-          const lh = parseFloat(flowCs.lineHeight);
-          const fs = parseFloat(flowCs.fontSize) || 16;
+          const lh = parseFloat(csPage.lineHeight);
+          const fs = parseFloat(csPage.fontSize) || 16;
           return Number.isFinite(lh) ? Math.max(16, Math.min(34, lh + 4)) : Math.max(18, Math.round(fs * 1.4));
         };
         const stepPx = measureStepPx();
 
-        // Feature: Write anywhere on EMPTY page (User Request: "no matter page is empty or not")
-        const isEmptyPage = blocks.length === 0 || (page.textContent.trim() === '' && !page.querySelector('img, .doc-shape-container, .doc-chart-container, table'));
+        const createPositionedLineP = () => {
+          const p = document.createElement('p');
+          let spacesCount = 0;
+          if (indent > 14) {
+            const info = fillSpacesInEmptyBlock(p, indent, flowSpaceW);
+            spacesCount = info.offset;
+          } else {
+            p.innerHTML = '<br>';
+          }
+          return { p, spacesCount };
+        };
+
+        // Feature: Write anywhere on EMPTY page (DOCX, TXT, HTML, MD)
+        const hasAnyVisuals = !!page.querySelector('img, .doc-shape-container, .doc-chart-container, table');
+        const hasLooseInlineContent = blocks.length === 0 && !!(page.textContent.replace(/\u200B/g, '').trim() || page.querySelector('br'));
+        const isEmptyPage = (blocks.length === 0 && !hasLooseInlineContent) || (page.textContent.trim() === '' && !hasAnyVisuals && !hasLooseInlineContent);
+
         if (isEmptyPage) {
           saveSnapshot(true);
           const preservedPageStart = page.dataset ? page.dataset.pageStart : undefined;
@@ -4202,7 +4571,7 @@
           const fromY = pRect.top + padTop;
           const clampedY = pageBody ? Math.min(clientY, bodyRect.bottom - stepPx) : clientY;
           const gap = Math.max(0, clampedY - fromY);
-          const maxAvailLines = pageBody ? Math.max(1, Math.floor(Math.max(stepPx, bodyRect.bottom - fromY - 6) / stepPx)) : 42;
+          const maxAvailLines = pageBody ? Math.max(1, Math.floor(Math.max(stepPx, bodyRect.bottom - fromY - 6) / stepPx)) : 45;
           const linesCount = Math.max(1, Math.min(maxAvailLines, Math.floor(gap / stepPx) + 1));
 
           for (let i = 0; i < linesCount - 1; i++) {
@@ -4211,33 +4580,39 @@
             page.appendChild(emptyP);
           }
 
-          const targetP = document.createElement('p');
-          targetP.innerHTML = '<br>';
-          if (indent > 24) {
-            targetP.style.marginLeft = indent + 'px';
-          }
+          const { p: targetP, spacesCount } = createPositionedLineP();
           page.appendChild(targetP);
 
           if (isDocxActive()) {
-            const keepWsTop = getDocxWorkspace()?.scrollTop ?? null;
             window.DocEditor?.repaginate?.();
-            if (keepWsTop !== null && getDocxWorkspace()) getDocxWorkspace().scrollTop = keepWsTop;
+            preserveScroll();
           }
-          focusFlowNoJump(targetP);
+          focusFlowNoJump(targetP, spacesCount);
           notifyChange();
           saveSnapshot(true);
           return;
         }
 
-        // Check if click/tap is below the last block on this page/editor
+        // Determine bottom-most existing content rect (handles both structured blocks & loose <br>/text nodes in TXT)
         let isBelowLastBlock = false;
         let lastRect = null;
         if (blocks.length > 0) {
-          const lastBlock = blocks[blocks.length - 1];
-          lastRect = lastBlock.getBoundingClientRect();
+          lastRect = blocks[blocks.length - 1].getBoundingClientRect();
           if (clientY > lastRect.bottom + 4) {
             isBelowLastBlock = true;
           }
+        } else if (hasLooseInlineContent) {
+          try {
+            const cRange = document.createRange();
+            cRange.selectNodeContents(page);
+            const rects = cRange.getClientRects();
+            if (rects.length > 0) {
+              lastRect = rects[rects.length - 1];
+              if (clientY > lastRect.bottom + 4) {
+                isBelowLastBlock = true;
+              }
+            }
+          } catch (_) {}
         }
 
         if (isBelowLastBlock) {
@@ -4245,7 +4620,7 @@
           const fromY = lastRect ? lastRect.bottom : pRect.top + padTop;
           const clampedY = pageBody ? Math.min(clientY, bodyRect.bottom - stepPx) : clientY;
           const gap = Math.max(0, clampedY - fromY);
-          const maxAvailLines = pageBody ? Math.max(1, Math.floor(Math.max(stepPx, bodyRect.bottom - fromY - 6) / stepPx)) : 42;
+          const maxAvailLines = pageBody ? Math.max(1, Math.floor(Math.max(stepPx, bodyRect.bottom - fromY - 6) / stepPx)) : 45;
           const linesCount = Math.max(1, Math.min(maxAvailLines, Math.floor(gap / stepPx) + 1));
 
           for (let i = 0; i < linesCount - 1; i++) {
@@ -4254,68 +4629,67 @@
             page.appendChild(emptyP);
           }
 
-          const targetP = document.createElement('p');
-          targetP.innerHTML = '<br>';
-          if (indent > 24) {
-            targetP.style.marginLeft = indent + 'px';
-          }
+          const { p: targetP, spacesCount } = createPositionedLineP();
           page.appendChild(targetP);
 
           if (isDocxActive()) {
-            const keepWsTop = getDocxWorkspace()?.scrollTop ?? null;
             window.DocEditor?.repaginate?.();
-            if (keepWsTop !== null && getDocxWorkspace()) getDocxWorkspace().scrollTop = keepWsTop;
+            preserveScroll();
           }
-          focusFlowNoJump(targetP);
+          focusFlowNoJump(targetP, spacesCount);
           notifyChange();
           saveSnapshot(true);
           return;
         }
 
-        // Try caretRangeFromPoint to place caret inside or next to existing text
-        let directRange = null;
-        if (document.caretRangeFromPoint) {
-          directRange = document.caretRangeFromPoint(clientX, clientY);
-        } else if (document.caretPositionFromPoint) {
-          const pos = document.caretPositionFromPoint(clientX, clientY);
-          if (pos) {
-            directRange = document.createRange();
-            directRange.setStart(pos.offsetNode, pos.offset);
-            directRange.collapse(true);
+        // Check if click landed in a clear vertical blank gap strictly between two blocks
+        for (let i = 0; i < blocks.length - 1; i++) {
+          const rPrev = blocks[i].getBoundingClientRect();
+          const rNext = blocks[i + 1].getBoundingClientRect();
+          const verticalGap = rNext.top - rPrev.bottom;
+          if (verticalGap >= stepPx * 0.7 && clientY > rPrev.bottom + stepPx * 0.35 && clientY < rNext.top - 4) {
+            saveSnapshot(true);
+            const linesBetween = Math.max(1, Math.min(12, Math.floor((clientY - rPrev.bottom) / stepPx)));
+            let anchor = blocks[i];
+            for (let k = 0; k < linesBetween - 1; k++) {
+              const spacerP = document.createElement('p');
+              spacerP.innerHTML = '<br>';
+              anchor.insertAdjacentElement('afterend', spacerP);
+              anchor = spacerP;
+            }
+            const { p: gapP, spacesCount } = createPositionedLineP();
+            anchor.insertAdjacentElement('afterend', gapP);
+            if (isDocxActive()) {
+              window.DocEditor?.repaginate?.();
+              preserveScroll();
+            }
+            focusFlowNoJump(gapP, spacesCount);
+            notifyChange();
+            saveSnapshot(true);
+            return;
           }
         }
 
+        // Place caret at exact clicked line & horizontal column via caretRangeFromPoint + column padding
+        let directRange = caretFromCoords(clientX, clientY);
         if (directRange && page.contains(directRange.commonAncestorContainer)) {
-          const s = window.getSelection();
-          if (s) {
-            s.removeAllRanges();
-            s.addRange(directRange);
-            savedSelection = directRange.cloneRange();
-          }
-          if (isDocxActive() && page.classList?.contains('doc-flow')) {
-            window.DocEditor?.setActiveFlow?.(page);
-            window.DocEditor?.focus?.(page);
-          } else {
-            try { editor.focus({ preventScroll: true }); } catch (_) { editor.focus(); }
-            focusEditor(true);
+          const adjustedRange = padHorizontalAtCaret(directRange, clientX, rightLimit, page, page);
+          focusFlowAtRange(adjustedRange);
+          if (adjustedRange !== directRange) {
+            notifyChange();
           }
           return;
         }
 
         // Fallback: create paragraph at end of page
         saveSnapshot(true);
-        const fallbackP = document.createElement('p');
-        fallbackP.innerHTML = '<br>';
-        if (indent > 24) {
-          fallbackP.style.marginLeft = indent + 'px';
-        }
+        const { p: fallbackP, spacesCount: fbSpaces } = createPositionedLineP();
         page.appendChild(fallbackP);
         if (isDocxActive()) {
-          const keepWsTop = getDocxWorkspace()?.scrollTop ?? null;
           window.DocEditor?.repaginate?.();
-          if (keepWsTop !== null && getDocxWorkspace()) getDocxWorkspace().scrollTop = keepWsTop;
+          preserveScroll();
         }
-        focusFlowNoJump(fallbackP);
+        focusFlowNoJump(fallbackP, fbSpaces);
         notifyChange();
         saveSnapshot(true);
       }
@@ -4328,12 +4702,95 @@
           e.preventDefault();
           return;
         }
+        if (window.DocFlow?.isExcelExtensionDoc?.() || window.DocFlow?.isPdfExtensionDoc?.()) return;
         if (e.target && e.target.closest('.excel-spreadsheet-container, .excel-grid-table, .quick-tools, .ribbon-container, .topbar, .tab-bar, .hf-area')) return;
         e.preventDefault();
         performClickAndType(e.clientX, e.clientY, e.target, false);
       };
       if (wrap) wrap.addEventListener('dblclick', onDblClick);
       else editor.addEventListener('dblclick', onDblClick);
+
+      // Single-click anywhere in empty area / below text for PPT, HTML, MD, and TXT editors
+      const wrapClickHost = wrap || editor;
+      if (wrapClickHost && !wrapClickHost._dfFlowSingleClickBound) {
+        wrapClickHost._dfFlowSingleClickBound = true;
+        let flowPtrDownX = 0, flowPtrDownY = 0, flowPtrDownHadSelection = false;
+        wrapClickHost.addEventListener('pointerdown', e => {
+          flowPtrDownX = e.clientX;
+          flowPtrDownY = e.clientY;
+          flowPtrDownHadSelection = !!document.querySelector('.df-selected-img, .df-selected-line, table.df-table-selected');
+        });
+        wrapClickHost.addEventListener('click', e => {
+          if (e.detail >= 2) return;
+          if (isDocxActive() || document.body.classList.contains('reading-mode') || window.DocFlow.currentMode !== 'edit') return;
+          if (window.DocFlow?.isExcelExtensionDoc?.() || window.DocFlow?.isPdfExtensionDoc?.()) return;
+          if (document.querySelector('.excel-spreadsheet-container')) return;
+          if (Date.now() - lastTouchDblTapAt < 500) return;
+          if (Math.hypot(e.clientX - flowPtrDownX, e.clientY - flowPtrDownY) > 6) return;
+          const sel = window.getSelection();
+          if (sel && !sel.isCollapsed) return;
+          const target = e.target;
+          if (!target || target.closest('a, button, input, select, textarea, .quick-tools, .ribbon-container, .topbar, .tab-bar, .hf-area, .df-img-toolbar, .df-resize-handle, .df-img-move-handle, .df-line-plus-btn, .df-line-popover, .df-table-corner-handle, .doc-note-close-btn, .doc-shape-text-editor, .doc-shape-container, .doc-chart-container, .doc-note-card, .onenote-sticky-note, .slide-quick-action-bar, .pptx-slide-sidebar, img, table')) return;
+
+          // PowerPoint single-click on empty slide canvas lets user type directly without showing a text box
+          const slideCard = target.closest('.pptx-slide-card');
+          if (slideCard || window.DocFlow?.isPptxDocument?.()) {
+            if (flowPtrDownHadSelection) return;
+            if (!slideCard) return;
+            const onPlaceholder = !!target.closest('.slide-placeholder-text');
+            const emptyFlowLine = target.closest('p.ppt-flow-line');
+            const isBlankFlowLineClick = !!(emptyFlowLine && (emptyFlowLine.textContent || '').replace(/[\u00A0\u200B\s]/g, '') === '');
+            const hitTextOrBox = target.closest('.slide-nested-card, .slide-freeform-rect, .slide-title-box, .slide-content-box, .pptx-slide-title, .pptx-slide-body, .ppt-free-text, p.ppt-flow-line, h1, h2, h3, h4, h5, h6, li');
+            if (!hitTextOrBox || onPlaceholder || isBlankFlowLineClick) {
+              performClickAndType(e.clientX, e.clientY, target, false);
+            }
+            return;
+          }
+
+          if (document.querySelector('.pptx-slide-card')) return;
+
+          const page = target.closest('.page-sheet, .editor-page') || getActiveDocRoot() || editor;
+          if (!page || (!page.contains(target) && target !== wrapClickHost)) return;
+
+          const preEl = target.closest('pre.html-code-view, pre.md-code-view') || page.querySelector('pre.html-code-view, pre.md-code-view');
+          if (preEl) {
+            const preRect = preEl.getBoundingClientRect();
+            const csPre = getComputedStyle(preEl);
+            const lhPreRaw = parseFloat(csPre.lineHeight);
+            const lhPre = Number.isFinite(lhPreRaw) ? Math.max(14, lhPreRaw) : Math.max(16, Math.round((parseFloat(csPre.fontSize) || 14) * 1.55));
+            const charW = measureFontSpaceWidth(preEl, 'M') || 8.4;
+            const rawTxt = (preEl.textContent || '').replace(/\r\n/g, '\n');
+            const lines = rawTxt === '' ? [''] : rawTxt.split('\n');
+            const row = Math.floor(Math.max(0, e.clientY - (preRect.top + (parseFloat(csPre.paddingTop) || 0))) / lhPre);
+            const col = Math.round(Math.max(0, e.clientX - (preRect.left + (parseFloat(csPre.paddingLeft) || 0))) / charW);
+            if (row >= lines.length || (row < lines.length && col > lines[row].length + 2)) {
+              performClickAndType(e.clientX, e.clientY, target, false);
+            }
+            return;
+          }
+
+          const blocks = Array.from(page.querySelectorAll(':scope > p, :scope > div:not(.doc-page-break):not(.page-header):not(.page-footer), :scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > h5, :scope > h6, :scope > ul, :scope > ol, :scope > table, :scope > blockquote, :scope > section, :scope > pre, :scope > img, :scope > .doc-shape-container, :scope > .doc-chart-container'));
+          if (blocks.length === 0) {
+            const pRect = page.getBoundingClientRect();
+            const padL = parseFloat(getComputedStyle(page).paddingLeft) || 24;
+            let bottomY = pRect.top + 28;
+            if ((page.textContent || '').trim().length > 0) {
+              const cr = document.createRange();
+              cr.selectNodeContents(page);
+              const rects = cr.getClientRects();
+              if (rects.length) bottomY = rects[rects.length - 1].bottom;
+            }
+            if (e.clientY > bottomY + 8 || e.clientX - (pRect.left + padL) > 36) {
+              performClickAndType(e.clientX, e.clientY, target, false);
+            }
+            return;
+          }
+          const lastRect = blocks[blocks.length - 1].getBoundingClientRect();
+          if (e.clientY > lastRect.bottom + 8) {
+            performClickAndType(e.clientX, e.clientY, target, false);
+          }
+        });
+      }
       const docxWsClickType = getDocxWorkspace();
       if (docxWsClickType && !docxWsClickType._dfDblClickBound) {
         docxWsClickType._dfDblClickBound = true;
@@ -4413,8 +4870,8 @@
         const touch = e.changedTouches[0];
         const target = e.target;
 
-        // Excel mode protected
-        if (document.querySelector('.excel-spreadsheet-container') || (target && target.closest('.excel-spreadsheet-container, .excel-grid-table'))) return;
+        // Excel & PDF protected
+        if (window.DocFlow?.isExcelExtensionDoc?.() || window.DocFlow?.isPdfExtensionDoc?.() || document.querySelector('.excel-spreadsheet-container') || (target && target.closest('.excel-spreadsheet-container, .excel-grid-table'))) return;
 
         // UI controls protected (ribbon, tabs, topbar, modals)
         if (target && target.closest('.quick-tools, .ribbon-container, .topbar, .tab-bar, .context-menu, .modal, .df-dialog, .hf-area')) return;
