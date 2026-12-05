@@ -1993,6 +1993,8 @@ ${cleanHtml}
     });
 
     document.addEventListener('dragover', e => {
+      const types = e.dataTransfer ? Array.from(e.dataTransfer.types || []) : [];
+      if (!types.includes('Files')) return;
       e.preventDefault();
     });
 

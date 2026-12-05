@@ -1,0 +1,12 @@
+1.
+
+In the Word document, fix the arrow key navigation so users can move backward and forward between pages, just as they can in Microsoft Word. Currently, pressing the arrow keys does not allow users to navigate between pages properly. Also, when a new page is created, the cursor should be positioned at the very top of the new page instead of appearing three lines below.
+
+Additionally, fix the page-break calculation to match Microsoft Word's standard pagination. For example, when using font size 14, line spacing set to Compact (2 pt), A4 page size, and Normal margins, a new page is currently created after approximately 49 lines. However, Microsoft Word creates a new page after approximately 28–29 lines with the same settings. Correct the pagination logic so that pages break at the same standard line count as Microsoft Word.
+
+
+**Important instruction for ai model **
+Do not merge or remove the functionality of any other documents if they are working properly
+Do not change any other keyboard functionality for any document unless I specifically ask you  to do so.
+Do not break the functionality of Ctrl+A (Select All) in any document, especially Excel
+Do not upload or restore any files from Git. Use Git repositories only as references, without modifying or transferring any files. 

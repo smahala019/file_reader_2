@@ -429,6 +429,8 @@
 
     targetEl.addEventListener('dragover', e => {
       if (window.DocFlow.currentMode !== 'edit') return;
+      const types = e.dataTransfer ? Array.from(e.dataTransfer.types || []) : [];
+      if (!types.includes('Files')) return;
       e.preventDefault();
     });
 
@@ -521,7 +523,42 @@
       }
 
       // Paste visual elements or formatted content (Issue 1.a single paste)
+      const fmt = window.DocFlow?.Editor?.getDocFormatKind?.(e.target) || 'doc';
       const html = clipboard.getData('text/html');
+      const plain = clipboard.getData('text/plain') || '';
+
+      if (fmt === 'html-code' || fmt === 'md-code' || fmt === 'txt' || fmt === 'html' || fmt === 'md' || fmt === 'docx' || fmt === 'doc') {
+        const shouldHandleDocPaste =
+          fmt === 'html-code' ||
+          fmt === 'md-code' ||
+          fmt === 'txt' ||
+          !!html ||
+          (plain && /<(table|img|svg|div class="doc-shape|div class="doc-chart|div class="doc-custom-note|div class="doc-interactive-note|div class="onenote-sticky-note|hr class="doc-custom-line)/i.test(plain));
+
+        if (shouldHandleDocPaste && window.DocFlow?.sanitizePastedHtml) {
+          const sanitized = window.DocFlow.sanitizePastedHtml(html, plain, { mode: fmt, target: e.target });
+          if (sanitized && (sanitized.content || sanitized.kind === 'text')) {
+            e.preventDefault();
+            e.stopPropagation();
+            isPasting = true;
+            setTimeout(() => { isPasting = false; }, 300);
+            if (sanitized.kind === 'text') {
+              window.DocFlow.Editor.insertCleanTextAtCursor(
+                sanitized.content,
+                e.target?.closest?.('pre.html-code-view, pre.md-code-view')
+              );
+            } else {
+              window.DocFlow.Editor.insertHtmlAtCursor(sanitized.content);
+              window.DocFlow.Editor?.notifyChange?.();
+              setTimeout(() => {
+                refreshElementListeners();
+              }, 40);
+            }
+            return;
+          }
+        }
+      }
+
       if (html) {
         const temp = document.createElement('div');
         temp.innerHTML = html;
@@ -559,7 +596,6 @@
       }
 
       // Check if text/plain contains raw visual element markup (Issue 1.a single paste)
-      const plain = clipboard.getData('text/plain') || '';
       if (plain && /<(table|img|svg|div class="doc-shape|div class="doc-chart|div class="doc-custom-note|div class="doc-interactive-note|div class="onenote-sticky-note|hr class="doc-custom-line)/i.test(plain)) {
         e.preventDefault();
         isPasting = true;

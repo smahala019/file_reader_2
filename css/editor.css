@@ -31,6 +31,7 @@
 .editor-page {
   background: #ffffff;
   color: #1a1a1a !important;
+  box-sizing: border-box;
   width: 816px;
   max-width: 100%;
   min-height: max(1056px, calc(100vh - 150px));
@@ -71,6 +72,47 @@
 .editor-page:not(.excel-view-mode) strong:not(.excel-spreadsheet-container *),
 .editor-page:not(.excel-view-mode) em:not(.excel-spreadsheet-container *) {
   color: #1a1a1a;
+}
+
+/* Boundary & Wrap Containment for .html, .md, .txt documents (excludes Excel & PPTX) */
+.editor-page:not(.excel-view-mode):not(.slide-deck-mode) > *:not(.excel-spreadsheet-container):not(.pptx-slide-wrapper):not(.pptx-slide-card):not(.df-img-toolbar):not(.df-resize-handle):not(.df-img-move-handle):not(.df-line-move-handle):not(.df-line-resize-handle):not(.df-line-plus-btn):not(.df-line-popover):not(.df-table-move-handle):not(.df-table-corner-handle) {
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow-wrap: break-word;
+  word-wrap: break-word;
+}
+
+.editor-page:not(.excel-view-mode):not(.slide-deck-mode) img {
+  max-width: 100%;
+  height: auto;
+}
+
+.editor-page:not(.excel-view-mode):not(.slide-deck-mode) table:not(.excel-grid-table) {
+  max-width: 100%;
+  box-sizing: border-box;
+  table-layout: fixed;
+}
+
+.editor-page:not(.excel-view-mode):not(.slide-deck-mode) pre.html-code-view:not(.no-wrap-mode),
+.editor-page:not(.excel-view-mode):not(.slide-deck-mode) pre.md-code-view:not(.no-wrap-mode),
+.editor-page:not(.excel-view-mode):not(.slide-deck-mode) pre:not(.no-wrap-mode) {
+  max-width: 100%;
+  width: 100%;
+  box-sizing: border-box;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* Visual drop caret indicator when dragging selected text inside documents */
+.df-text-drop-caret {
+  position: fixed;
+  width: 2px;
+  background: #2563eb;
+  border-radius: 1px;
+  pointer-events: none;
+  z-index: 99999;
+  box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.2);
 }
 
 /* Drag overlay when user drags an image directly into the editor */
@@ -5183,8 +5225,12 @@ tr.excel-page-break-bottom td {
   right: var(--docx-margin-right, var(--page-padding, 72px)) !important;
 }
 
+#wordpageApp.para-spacing-tight .doc-flow {
+  line-height: 1.72;
+}
 #wordpageApp.para-spacing-tight .doc-flow p {
-  margin: 2px 0 !important;
+  margin: 0 0 2pt 0 !important;
+  line-height: 1.72;
 }
 #wordpageApp.para-spacing-relaxed .doc-flow p {
   margin: 16px 0 !important;
