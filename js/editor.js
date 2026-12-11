@@ -136,10 +136,48 @@
     return window.innerWidth <= 768 || (window.innerWidth <= 1024 && (window.matchMedia('(pointer: coarse)').matches || ('ontouchstart' in window)));
   }
 
+  function ensureEditableFocusAndSelection() {
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0) {
+      const r = sel.getRangeAt(0);
+      if (isNodeInActiveDoc(r.commonAncestorContainer)) {
+        savedSelection = r.cloneRange();
+        const hostEl = r.commonAncestorContainer.nodeType === 1 ? r.commonAncestorContainer : r.commonAncestorContainer.parentElement;
+        const editHost = hostEl?.closest?.('.doc-flow, .hf-area, [contenteditable="true"]') || editor;
+        if (editHost && document.activeElement !== editHost && typeof editHost.focus === 'function') {
+          try { editHost.focus({ preventScroll: true }); } catch (_) { editHost.focus(); }
+          try {
+            const s2 = window.getSelection();
+            if (!s2.rangeCount || !isNodeInActiveDoc(s2.getRangeAt(0).commonAncestorContainer)) {
+              s2.removeAllRanges();
+              s2.addRange(savedSelection);
+            }
+          } catch (_) {}
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
   function focusEditor(force = false) {
-    if (document.body.classList.contains('docx-mode') && window.DocEditor && window.DocEditor.focus) {
-      window.DocEditor.focus();
-      restoreSelection();
+    if (ensureEditableFocusAndSelection()) {
+      return;
+    }
+    if (document.body.classList.contains('docx-mode') && window.DocEditor) {
+      const docxWs = getDocxWorkspace();
+      if (savedSelection && docxWs && docxWs.contains(savedSelection.commonAncestorContainer)) {
+        const scEl = savedSelection.commonAncestorContainer.nodeType === 1 ? savedSelection.commonAncestorContainer : savedSelection.commonAncestorContainer.parentElement;
+        const targetFlow = scEl?.closest?.('.doc-flow, .hf-area') || docxWs.querySelector('.doc-flow');
+        if (targetFlow) {
+          try { targetFlow.focus({ preventScroll: true }); } catch (_) { targetFlow.focus(); }
+          if (restoreSelection()) return;
+        }
+      }
+      if (window.DocEditor.focus) {
+        window.DocEditor.focus();
+        restoreSelection();
+      }
       return;
     }
     if (editor) {
@@ -1022,12 +1060,13 @@
 
     const lastState = undoStack[undoStack.length - 1];
     // Don't push duplicate state unless forced
-    if (!force && lastState && lastState.html === currentState.html && lastState.slideIdx === currentState.slideIdx && lastState.activeCellCoord === currentState.activeCellCoord) {
+    if (!force && lastState && lastState.html.length === currentState.html.length && lastState.html === currentState.html && lastState.slideIdx === currentState.slideIdx && lastState.activeCellCoord === currentState.activeCellCoord) {
       return;
     }
 
     undoStack.push(currentState);
-    if (undoStack.length > 60) undoStack.shift();
+    const maxCap = currentState.html.length > 250000 ? 15 : 60;
+    while (undoStack.length > maxCap) undoStack.shift();
     redoStack.length = 0; // Clear redo on new action
     updateUndoRedoUI();
   }
@@ -1395,14 +1434,14 @@
             break;
           }
           case 'subscript': {
-            const isSub = cell.style.verticalAlign === 'sub';
-            cell.style.verticalAlign = isSub ? 'baseline' : 'sub';
+            const isSub = cell.style.verticalAlign === 'sub' || !!cell.querySelector('sub');
+            cell.style.verticalAlign = isSub ? '' : 'sub';
             cell.style.fontSize = isSub ? '' : '0.8em';
             break;
           }
           case 'superscript': {
-            const isSup = cell.style.verticalAlign === 'super';
-            cell.style.verticalAlign = isSup ? 'baseline' : 'super';
+            const isSup = cell.style.verticalAlign === 'super' || !!cell.querySelector('sup');
+            cell.style.verticalAlign = isSup ? '' : 'super';
             cell.style.fontSize = isSup ? '' : '0.8em';
             break;
           }
@@ -1511,14 +1550,137 @@
       return true;
     }
 
+    // Helper: wrap non-collapsed selection if execCommand failed or inside <pre> / custom tags
+    function wrapSelectionWithInlineFormat(range, cmdName, val) {
+      if (!range || range.collapsed) return false;
+      try {
+        const tagMap = {
+          bold: 'strong',
+          italic: 'em',
+          underline: 'u',
+          strikeThrough: 's',
+          subscript: 'sub',
+          superscript: 'sup'
+        };
+        let wrapper;
+        if (cmdName === 'foreColor' || cmdName === 'hiliteColor' || cmdName === 'backColor') {
+          wrapper = document.createElement('span');
+          if (cmdName === 'foreColor') wrapper.style.color = val;
+          else wrapper.style.backgroundColor = val;
+        } else {
+          const tName = tagMap[cmdName];
+          if (!tName) return false;
+          wrapper = document.createElement(tName);
+        }
+        const contents = range.extractContents();
+        if (cmdName === 'foreColor') {
+          contents.querySelectorAll?.('[style*="color"], font[color]').forEach(ch => {
+            if (ch.style) ch.style.color = '';
+            ch.removeAttribute('color');
+          });
+        } else if (cmdName === 'hiliteColor' || cmdName === 'backColor') {
+          contents.querySelectorAll?.('[style*="background"]').forEach(ch => {
+            if (ch.style) ch.style.backgroundColor = '';
+          });
+        }
+        wrapper.appendChild(contents);
+        range.insertNode(wrapper);
+        const sel = window.getSelection();
+        if (sel) {
+          const newR = document.createRange();
+          newR.selectNodeContents(wrapper);
+          sel.removeAllRanges();
+          sel.addRange(newR);
+          savedSelection = newR.cloneRange();
+        }
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+
     if (cmd === 'indent' || cmd === 'outdent') {
       applyIndentOutdent(cmd);
     } else {
-      try {
-        document.execCommand(cmd, false, value);
-      } catch (e) {
-        console.warn('execCommand failed for ' + cmd, e);
+      restoreSelection();
+      const selBefore = window.getSelection();
+      const rangeBefore = (selBefore && selBefore.rangeCount > 0) ? selBefore.getRangeAt(0) : null;
+      const hadRange = !!(rangeBefore && !rangeBefore.collapsed);
+      const ancEl = rangeBefore ? (rangeBefore.commonAncestorContainer.nodeType === 1 ? rangeBefore.commonAncestorContainer : rangeBefore.commonAncestorContainer.parentElement) : null;
+      const inCodePre = !!ancEl?.closest?.('pre.html-code-view, pre.md-code-view, pre');
+      const hostNode = ancEl?.closest?.('.doc-flow, .pptx-slide-card, #editor') || editor;
+      const htmlBefore = hadRange && hostNode ? hostNode.innerHTML : '';
+
+      // Keep subscript and superscript mutually exclusive
+      if (cmd === 'superscript' || cmd === 'subscript') {
+        const oppCmd = cmd === 'superscript' ? 'subscript' : 'superscript';
+        const oppTag = cmd === 'superscript' ? 'SUB' : 'SUP';
+        try { if (document.queryCommandState(oppCmd)) document.execCommand(oppCmd, false, null); } catch (_) {}
+        const sOpp = window.getSelection();
+        if (sOpp && sOpp.rangeCount > 0 && !sOpp.getRangeAt(0).collapsed) {
+          const rOpp = sOpp.getRangeAt(0);
+          const curText = rOpp.toString();
+          const cOpp = rOpp.commonAncestorContainer;
+          const elOpp = (cOpp.nodeType === 1 ? cOpp : cOpp.parentElement)?.closest?.(oppTag.toLowerCase());
+          if (elOpp && hostNode && hostNode.contains(elOpp) && elOpp.textContent.trim() === curText.trim()) {
+            const firstChild = elOpp.firstChild;
+            const lastChild = elOpp.lastChild;
+            elOpp.replaceWith(...elOpp.childNodes);
+            if (firstChild && lastChild) {
+              const nr = document.createRange();
+              nr.setStartBefore(firstChild);
+              nr.setEndAfter(lastChild);
+              sOpp.removeAllRanges();
+              sOpp.addRange(nr);
+            }
+          } else {
+            hostNode?.querySelectorAll?.(oppTag.toLowerCase()).forEach(node => {
+              if (sOpp.containsNode(node, false)) node.replaceWith(...node.childNodes);
+            });
+          }
+        }
       }
+
+      const inlineStyleCmds = ['foreColor', 'hiliteColor', 'backColor'];
+      let okExec = false;
+      try {
+        document.execCommand('styleWithCSS', false, inlineStyleCmds.includes(cmd));
+        okExec = document.execCommand(cmd, false, value);
+      } catch (e) {
+        if (cmd === 'hiliteColor') {
+          try { okExec = document.execCommand('backColor', false, value); } catch (_) {}
+        }
+      }
+
+      const isCharCmd = ['bold', 'italic', 'underline', 'strikeThrough', 'subscript', 'superscript', 'foreColor', 'hiliteColor', 'backColor'].includes(cmd);
+      if (hadRange && isCharCmd) {
+        const htmlAfter = hostNode ? hostNode.innerHTML : '';
+        const noEffect = !okExec || (htmlBefore && htmlAfter === htmlBefore) || inCodePre && (cmd === 'superscript' || cmd === 'subscript' || cmd === 'hiliteColor' || cmd === 'backColor');
+        if (noEffect) {
+          const sCur = window.getSelection();
+          const rCur = (sCur && sCur.rangeCount > 0 && !sCur.getRangeAt(0).collapsed) ? sCur.getRangeAt(0) : savedSelection;
+          if (rCur && !rCur.collapsed) {
+            wrapSelectionWithInlineFormat(rCur, cmd, value);
+          }
+        } else if (cmd === 'foreColor' && value) {
+          // Ensure outer font/span color overrides any nested old inline color in selection
+          const sCur = window.getSelection();
+          if (sCur && sCur.rangeCount > 0) {
+            const cEl = sCur.getRangeAt(0).commonAncestorContainer;
+            const host = (cEl.nodeType === 1 ? cEl : cEl.parentElement);
+            host?.querySelectorAll?.('font[color], span[style*="color"]').forEach(el => {
+              if (sCur.containsNode(el, true)) {
+                const parentColor = host.style?.color;
+                if (el !== host && parentColor && el.getAttribute('color') !== value) {
+                  if (el.tagName === 'FONT') el.setAttribute('color', value);
+                  else el.style.color = value;
+                }
+              }
+            });
+          }
+        }
+      }
+      saveSelection();
     }
     updateToolbarState();
     notifyChange();
@@ -1550,15 +1712,26 @@
   }
 
   // Notify document change (dirty flag & autosave)
-  function notifyChange() {
+  let metricsRafId = null;
+  function notifyChange(immediateMetrics = false) {
     if (window.DocFlow) {
       window.DocFlow.setModified(true);
       if (typeof window.DocFlow.triggerAutoSaveTimer === 'function') {
         window.DocFlow.triggerAutoSaveTimer();
       }
     }
-    updateCounts();
-    updateCursorPos();
+    const isLargeDoc = !!(editor && editor.innerHTML.length > 60000);
+    if (immediateMetrics || (!isLargeDoc && !metricsRafId)) {
+      updateCounts();
+      updateCursorPos();
+    } else {
+      if (metricsRafId) cancelAnimationFrame(metricsRafId);
+      metricsRafId = requestAnimationFrame(() => {
+        metricsRafId = null;
+        updateCounts();
+        updateCursorPos();
+      });
+    }
     if (window.DocFlow.Find) {
       window.DocFlow.Find.scheduleOutlineUpdate();
     }
@@ -1623,12 +1796,25 @@
       'insertUnorderedList', 'insertOrderedList'
     ];
 
+    const selState = window.getSelection();
+    let selAnc = selState && selState.rangeCount ? selState.getRangeAt(0).startContainer : null;
+    if (selAnc && selAnc.nodeType === Node.TEXT_NODE) selAnc = selAnc.parentElement;
+    const inActiveSel = !!(selAnc && isNodeInActiveDoc(selAnc));
+
     commands.forEach(cmd => {
       const btn = $(`.fmt-btn[data-cmd="${cmd}"]`);
       if (btn) {
-        try {
-          btn.classList.toggle('active', document.queryCommandState(cmd));
-        } catch (e) { }
+        let active = false;
+        try { active = document.queryCommandState(cmd); } catch (_) {}
+        if (!active && inActiveSel && selAnc) {
+          if (cmd === 'bold') active = !!selAnc.closest('b, strong') || parseInt(getComputedStyle(selAnc).fontWeight, 10) >= 600;
+          else if (cmd === 'italic') active = !!selAnc.closest('i, em') || getComputedStyle(selAnc).fontStyle === 'italic';
+          else if (cmd === 'underline') active = !!selAnc.closest('u') || getComputedStyle(selAnc).textDecorationLine.includes('underline');
+          else if (cmd === 'strikeThrough') active = !!selAnc.closest('s, strike, del') || getComputedStyle(selAnc).textDecorationLine.includes('line-through');
+          else if (cmd === 'subscript') active = !!selAnc.closest('sub') || getComputedStyle(selAnc).verticalAlign === 'sub';
+          else if (cmd === 'superscript') active = !!selAnc.closest('sup') || getComputedStyle(selAnc).verticalAlign === 'super';
+        }
+        btn.classList.toggle('active', active);
       }
     });
 
@@ -1815,13 +2001,73 @@
     const bgInput = $('#bgColorInput');
     const bgBar = $('#bgColorBar');
 
-    if (textBtn && textInput) {
-      textBtn.addEventListener('click', () => {
-        saveSelection();
-        if (typeof textInput.showPicker === 'function') {
-          textInput.showPicker();
+    const applyColorToActiveDoc = (mode, hexColor) => {
+      if (window.DocFlow.currentMode !== 'edit') {
+        showToast(mode === 'fore' ? 'Open a document in edit mode to change text color' : 'Open a document in edit mode to highlight text', 'info');
+        return;
+      }
+      const excelCells = getSelectedExcelCells();
+      if (excelCells.length > 0) {
+        saveSnapshot();
+        const sel = window.getSelection();
+        const hasTextSel = sel && !sel.isCollapsed && excelCells.some(c => c.contains(sel.anchorNode));
+        if (mode === 'fore') {
+          if (hasTextSel) {
+            restoreSelection();
+            document.execCommand('styleWithCSS', false, true);
+            document.execCommand('foreColor', false, hexColor);
+          } else {
+            excelCells.forEach(c => {
+              c.style.setProperty('color', hexColor, 'important');
+              c.querySelectorAll('*').forEach(child => child.style.setProperty('color', hexColor, 'important'));
+            });
+          }
+          notifyChange();
+          saveSnapshot();
+          showToast('Cell text color applied', 'success');
         } else {
-          textInput.click();
+          if (hasTextSel) {
+            restoreSelection();
+            try {
+              document.execCommand('styleWithCSS', false, true);
+              document.execCommand('hiliteColor', false, hexColor);
+            } catch (e) {
+              document.execCommand('backColor', false, hexColor);
+            }
+          } else {
+            excelCells.forEach(c => {
+              const text = c.innerHTML;
+              if (text && text.trim()) {
+                c.innerHTML = `<span class="excel-text-highlight" style="background-color: ${hexColor}; padding: 1px 3px; border-radius: 2px;">${text}</span>`;
+              }
+            });
+          }
+          notifyChange();
+          saveSnapshot();
+          showToast('Text highlight applied', 'success');
+        }
+        return;
+      }
+
+      restoreSelection();
+      focusEditor();
+      restoreSelection();
+      execCmd(mode === 'fore' ? 'foreColor' : 'hiliteColor', hexColor);
+      showToast(mode === 'fore' ? 'Text color applied' : 'Text highlight color applied', 'success');
+    };
+
+    if (textBtn && textInput) {
+      const saveSelForPicker = () => saveSelection();
+      textBtn.addEventListener('pointerdown', saveSelForPicker, true);
+      textBtn.addEventListener('mousedown', saveSelForPicker, true);
+      textInput.addEventListener('pointerdown', saveSelForPicker, true);
+      textInput.addEventListener('mousedown', saveSelForPicker, true);
+
+      textBtn.addEventListener('click', (e) => {
+        if (e.target !== textInput) {
+          saveSelection();
+          if (typeof textInput.showPicker === 'function') textInput.showPicker();
+          else textInput.click();
         }
       });
 
@@ -1830,37 +2076,23 @@
       });
 
       textInput.addEventListener('change', function () {
-        if (window.DocFlow.currentMode !== 'edit') {
-          showToast('Open a document in edit mode to change text color', 'info');
-          return;
-        }
-        const excelCells = getSelectedExcelCells();
-        if (excelCells.length > 0) {
-          saveSnapshot();
-          excelCells.forEach(c => {
-            c.style.setProperty('color', this.value, 'important');
-            c.querySelectorAll('*').forEach(child => child.style.setProperty('color', this.value, 'important'));
-          });
-          notifyChange();
-          saveSnapshot();
-          showToast('Cell text color applied', 'success');
-          return;
-        }
-        restoreSelection();
-        document.execCommand('foreColor', false, this.value);
-        notifyChange();
-        updateToolbarState();
-        showToast('Text color applied', 'success');
+        if (textBar) textBar.style.background = this.value;
+        applyColorToActiveDoc('fore', this.value);
       });
     }
 
     if (bgBtn && bgInput) {
-      bgBtn.addEventListener('click', () => {
-        saveSelection();
-        if (typeof bgInput.showPicker === 'function') {
-          bgInput.showPicker();
-        } else {
-          bgInput.click();
+      const saveSelForBg = () => saveSelection();
+      bgBtn.addEventListener('pointerdown', saveSelForBg, true);
+      bgBtn.addEventListener('mousedown', saveSelForBg, true);
+      bgInput.addEventListener('pointerdown', saveSelForBg, true);
+      bgInput.addEventListener('mousedown', saveSelForBg, true);
+
+      bgBtn.addEventListener('click', (e) => {
+        if (e.target !== bgInput) {
+          saveSelection();
+          if (typeof bgInput.showPicker === 'function') bgInput.showPicker();
+          else bgInput.click();
         }
       });
 
@@ -1869,46 +2101,8 @@
       });
 
       bgInput.addEventListener('change', function () {
-        if (window.DocFlow.currentMode !== 'edit') {
-          showToast('Open a document in edit mode to highlight text', 'info');
-          return;
-        }
-        const excelCells = getSelectedExcelCells();
-        if (excelCells.length > 0) {
-          saveSnapshot();
-          const sel = window.getSelection();
-          const hasTextSel = sel && !sel.isCollapsed;
-          if (hasTextSel && excelCells.some(c => c.contains(sel.anchorNode))) {
-            restoreSelection();
-            try {
-              document.execCommand('styleWithCSS', false, true);
-              document.execCommand('hiliteColor', false, this.value);
-            } catch (e) {
-              document.execCommand('backColor', false, this.value);
-            }
-          } else {
-            excelCells.forEach(c => {
-              const text = c.innerHTML;
-              if (text && text.trim()) {
-                c.innerHTML = `<span class="excel-text-highlight" style="background-color: ${this.value}; padding: 1px 3px; border-radius: 2px;">${text}</span>`;
-              }
-            });
-          }
-          notifyChange();
-          saveSnapshot();
-          showToast('Text highlight applied', 'success');
-          return;
-        }
-        restoreSelection();
-        try {
-          document.execCommand('styleWithCSS', false, true);
-          document.execCommand('hiliteColor', false, this.value);
-        } catch (e) {
-          document.execCommand('backColor', false, this.value);
-        }
-        notifyChange();
-        updateToolbarState();
-        showToast('Text highlight color applied', 'success');
+        if (bgBar) bgBar.style.background = this.value;
+        applyColorToActiveDoc('hilite', this.value);
       });
     }
   }
@@ -2122,6 +2316,8 @@
   }
 
   // Table Row & Column Resizing (Requirement 3)
+  let removeTableCleanly = () => false;
+  let tryRemoveTableOnKey = () => false;
   function setupTableResizing() {
     let resizingCol = null;
     let resizingRow = null;
@@ -2379,7 +2575,7 @@
       } catch (_) {}
     };
 
-    const removeTableCleanly = (tbl) => {
+    removeTableCleanly = (tbl) => {
       if (!tbl || !tbl.parentNode) return false;
       if (tbl.classList.contains('excel-grid-table') || tbl.closest('.excel-spreadsheet-container')) return false;
 
@@ -2441,7 +2637,7 @@
     tableDeleteHandle.addEventListener('touchstart', onDeleteTableClick, { passive: false });
 
     // Table Removal Logic for Backspace & Delete (Issue 2)
-    const tryRemoveTableOnKey = (isDeleteKey = false) => {
+    tryRemoveTableOnKey = (isDeleteKey = false) => {
       // 1. If a table is explicitly selected (.df-table-selected)
       const selectedTable = (getActiveDocContainer() || editor).querySelector('table.df-table-selected');
       if (selectedTable && !selectedTable.classList.contains('excel-grid-table') && !selectedTable.closest('.excel-spreadsheet-container')) {
@@ -4019,7 +4215,10 @@
 
     // Formatting Buttons (data-cmd)
     $$('.fmt-btn[data-cmd]').forEach(btn => {
-      btn.addEventListener('mousedown', e => e.preventDefault());
+      btn.addEventListener('mousedown', e => {
+        saveSelection();
+        e.preventDefault();
+      });
       btn.addEventListener('click', () => {
         execCmd(btn.dataset.cmd);
       });
@@ -4234,6 +4433,7 @@
     }
 
     $$('#fontFamilyPopover .spacing-opt-item[data-font]').forEach(item => {
+      item.addEventListener('mousedown', e => e.preventDefault());
       item.addEventListener('click', () => {
         applySelectedFont(item.dataset.font, item.dataset.name || item.textContent.trim());
       });
@@ -4308,6 +4508,10 @@
     const bulletDropdownBtn = $('#bulletDropdownBtn');
     const bulletPopover = $('#bulletPopover');
     if (bulletDropdownBtn && bulletPopover) {
+      bulletDropdownBtn.addEventListener('mousedown', e => {
+        saveSelection();
+        e.preventDefault();
+      });
       bulletDropdownBtn.addEventListener('click', e => {
         e.stopPropagation();
         saveSelection();
@@ -4323,6 +4527,10 @@
       });
 
       $$('.bullet-opt-card').forEach(card => {
+        card.addEventListener('mousedown', e => {
+          saveSelection();
+          e.preventDefault();
+        });
         card.addEventListener('click', () => {
           const listType = card.dataset.listType;
           restoreSelection();
@@ -4336,6 +4544,10 @@
     const lineSpacingBtn = $('#lineSpacingBtn');
     const spacingPopover = $('#spacingPopover');
     if (lineSpacingBtn && spacingPopover) {
+      lineSpacingBtn.addEventListener('mousedown', e => {
+        saveSelection();
+        e.preventDefault();
+      });
       lineSpacingBtn.addEventListener('click', e => {
         e.stopPropagation();
         saveSelection();
@@ -5433,12 +5645,13 @@
 
       let lastTouchDblTapAt = 0;
 
-      // Laptop / Mouse Double-Click listener
+      // Laptop / Mouse Double-Click listener (ONLY double-click activates Click-Anywhere-to-Write)
       const onDblClick = (e) => {
         if (Date.now() - lastTouchDblTapAt < 500) {
           e.preventDefault();
           return;
         }
+        if (document.body.classList.contains('reading-mode') || window.DocFlow.currentMode !== 'edit') return;
         if (window.DocFlow?.isExcelExtensionDoc?.() || window.DocFlow?.isPdfExtensionDoc?.()) return;
         if (e.target && e.target.closest('.excel-spreadsheet-container, .excel-grid-table, .quick-tools, .ribbon-container, .topbar, .tab-bar, .hf-area')) return;
         e.preventDefault();
@@ -5447,15 +5660,14 @@
       if (wrap) wrap.addEventListener('dblclick', onDblClick);
       else editor.addEventListener('dblclick', onDblClick);
 
-      // Single-click anywhere in empty area / below text for PPT, HTML, MD, and TXT editors
+      // Single-click ONLY places cursor at clicked spot without activating Click-Anywhere-to-Write (r.txt Req 1)
       const wrapClickHost = wrap || editor;
       if (wrapClickHost && !wrapClickHost._dfFlowSingleClickBound) {
         wrapClickHost._dfFlowSingleClickBound = true;
-        let flowPtrDownX = 0, flowPtrDownY = 0, flowPtrDownHadSelection = false;
+        let flowPtrDownX = 0, flowPtrDownY = 0;
         wrapClickHost.addEventListener('pointerdown', e => {
           flowPtrDownX = e.clientX;
           flowPtrDownY = e.clientY;
-          flowPtrDownHadSelection = !!document.querySelector('.df-selected-img, .df-selected-line, table.df-table-selected');
         });
         wrapClickHost.addEventListener('click', e => {
           if (e.detail >= 2) return;
@@ -5469,63 +5681,21 @@
           const target = e.target;
           if (!target || target.closest('a, button, input, select, textarea, .quick-tools, .ribbon-container, .topbar, .tab-bar, .hf-area, .df-img-toolbar, .df-resize-handle, .df-img-move-handle, .df-line-plus-btn, .df-line-popover, .df-table-corner-handle, .doc-note-close-btn, .doc-shape-text-editor, .doc-shape-container, .doc-chart-container, .doc-note-card, .onenote-sticky-note, .slide-quick-action-bar, .pptx-slide-sidebar, img, table')) return;
 
-          // PowerPoint single-click on empty slide canvas lets user type directly without showing a text box
-          const slideCard = target.closest('.pptx-slide-card');
-          if (slideCard || window.DocFlow?.isPptxDocument?.()) {
-            if (flowPtrDownHadSelection) return;
-            if (!slideCard) return;
-            const onPlaceholder = !!target.closest('.slide-placeholder-text');
-            const emptyFlowLine = target.closest('p.ppt-flow-line');
-            const isBlankFlowLineClick = !!(emptyFlowLine && (emptyFlowLine.textContent || '').replace(/[\u00A0\u200B\s]/g, '') === '');
-            const hitTextOrBox = target.closest('.slide-nested-card, .slide-freeform-rect, .slide-title-box, .slide-content-box, .pptx-slide-title, .pptx-slide-body, .ppt-free-text, p.ppt-flow-line, h1, h2, h3, h4, h5, h6, li');
-            if (!hitTextOrBox || onPlaceholder || isBlankFlowLineClick) {
-              performClickAndType(e.clientX, e.clientY, target, false);
-            }
-            return;
-          }
-
-          if (document.querySelector('.pptx-slide-card')) return;
-
+          // If single-clicked inside padding around <pre>/editor without browser landing a caret in it, point caret cleanly without creating spacers/spaces
           const page = target.closest('.page-sheet, .editor-page') || getActiveDocRoot() || editor;
-          if (!page || (!page.contains(target) && target !== wrapClickHost)) return;
+          if (!page || document.querySelector('.pptx-slide-card')) return;
+          if (!page.contains(target) && target !== wrapClickHost) return;
 
-          const preEl = target.closest('pre.html-code-view, pre.md-code-view') || page.querySelector('pre.html-code-view, pre.md-code-view');
-          if (preEl) {
-            const preRect = preEl.getBoundingClientRect();
-            const csPre = getComputedStyle(preEl);
-            const lhPreRaw = parseFloat(csPre.lineHeight);
-            const lhPre = Number.isFinite(lhPreRaw) ? Math.max(14, lhPreRaw) : Math.max(16, Math.round((parseFloat(csPre.fontSize) || 14) * 1.55));
-            const charW = measureFontSpaceWidth(preEl, 'M') || 8.4;
-            const rawTxt = (preEl.textContent || '').replace(/\r\n/g, '\n');
-            const lines = rawTxt === '' ? [''] : rawTxt.split('\n');
-            const row = Math.floor(Math.max(0, e.clientY - (preRect.top + (parseFloat(csPre.paddingTop) || 0))) / lhPre);
-            const col = Math.round(Math.max(0, e.clientX - (preRect.left + (parseFloat(csPre.paddingLeft) || 0))) / charW);
-            if (row >= lines.length || (row < lines.length && col > lines[row].length + 2)) {
-              performClickAndType(e.clientX, e.clientY, target, false);
+          const keptTop = wrap ? wrap.scrollTop : null;
+          const hitRange = caretFromCoords(e.clientX, e.clientY);
+          if (hitRange && page.contains(hitRange.startContainer)) {
+            if (sel) {
+              sel.removeAllRanges();
+              sel.addRange(hitRange);
+              savedSelection = hitRange.cloneRange();
             }
-            return;
           }
-
-          const blocks = Array.from(page.querySelectorAll(':scope > p, :scope > div:not(.doc-page-break):not(.page-header):not(.page-footer), :scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > h5, :scope > h6, :scope > ul, :scope > ol, :scope > table, :scope > blockquote, :scope > section, :scope > pre, :scope > img, :scope > .doc-shape-container, :scope > .doc-chart-container'));
-          if (blocks.length === 0) {
-            const pRect = page.getBoundingClientRect();
-            const padL = parseFloat(getComputedStyle(page).paddingLeft) || 24;
-            let bottomY = pRect.top + 28;
-            if ((page.textContent || '').trim().length > 0) {
-              const cr = document.createRange();
-              cr.selectNodeContents(page);
-              const rects = cr.getClientRects();
-              if (rects.length) bottomY = rects[rects.length - 1].bottom;
-            }
-            if (e.clientY > bottomY + 8 || e.clientX - (pRect.left + padL) > 36) {
-              performClickAndType(e.clientX, e.clientY, target, false);
-            }
-            return;
-          }
-          const lastRect = blocks[blocks.length - 1].getBoundingClientRect();
-          if (e.clientY > lastRect.bottom + 8) {
-            performClickAndType(e.clientX, e.clientY, target, false);
-          }
+          if (wrap && keptTop !== null) wrap.scrollTop = keptTop;
         });
       }
       const docxWsClickType = getDocxWorkspace();
@@ -5533,7 +5703,7 @@
         docxWsClickType._dfDblClickBound = true;
         docxWsClickType.addEventListener('dblclick', e => { if (isDocxActive()) onDblClick(e); });
 
-        // DOCX Single-Click Anywhere-To-Write: clicking empty space, page margin, or below last line places caret there without jumping
+        // DOCX Single-click ONLY points the cursor at clicked position without creating spacer lines or spaces (r.txt Req 1)
         let wsPtrDownX = 0;
         let wsPtrDownY = 0;
         docxWsClickType.addEventListener('pointerdown', e => {
@@ -5541,6 +5711,7 @@
           wsPtrDownY = e.clientY;
         });
         docxWsClickType.addEventListener('click', e => {
+          if (e.detail >= 2) return;
           if (!isDocxActive() || document.body.classList.contains('reading-mode') || window.DocFlow.currentMode !== 'edit') return;
           if (Date.now() - lastTouchDblTapAt < 500) return;
           if (Math.hypot(e.clientX - wsPtrDownX, e.clientY - wsPtrDownY) > 6) return;
@@ -5553,53 +5724,52 @@
           const flow = docPage.querySelector('.doc-flow');
           if (!flow) return;
           window.DocEditor?.setActiveFlow?.(flow);
-          const flowRect = flow.getBoundingClientRect();
-          const blocks = Array.from(flow.querySelectorAll(':scope > p, :scope > div:not(.doc-page-break), :scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > h5, :scope > h6, :scope > ul, :scope > ol, :scope > table, :scope > blockquote, :scope > section, :scope > img, :scope > .doc-shape-container, :scope > .doc-chart-container'));
-          const isEmpty = blocks.length === 0 || (flow.textContent.trim() === '' && !flow.querySelector('img, .doc-shape-container, .doc-chart-container, table'));
 
-          const placeCaretAtPageTopLeft = () => {
-            const firstBlock = blocks[0] || (() => {
-              const p = document.createElement('p');
-              p.innerHTML = '<br>';
-              flow.appendChild(p);
-              return p;
-            })();
+          const keptScrollTop = docxWsClickType.scrollTop;
+          const hitRange = caretFromCoords(e.clientX, e.clientY);
+          if (hitRange && flow.contains(hitRange.startContainer)) {
+            if (sel) {
+              sel.removeAllRanges();
+              sel.addRange(hitRange);
+              savedSelection = hitRange.cloneRange();
+            }
+            docxWsClickType.scrollTop = keptScrollTop;
+            return;
+          }
+
+          // Clicked outside text inside page margin/padding: focus nearest existing block without modifying document
+          const blocks = Array.from(flow.querySelectorAll(':scope > p, :scope > div:not(.doc-page-break), :scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > h5, :scope > h6, :scope > ul, :scope > ol, :scope > table, :scope > blockquote, :scope > section'));
+          let destBlk = blocks[0] || null;
+          let atEnd = false;
+          if (blocks.length > 0) {
+            const firstR = blocks[0].getBoundingClientRect();
+            const lastR = blocks[blocks.length - 1].getBoundingClientRect();
+            if (e.clientY >= lastR.bottom) {
+              destBlk = blocks[blocks.length - 1];
+              atEnd = true;
+            } else if (e.clientY > firstR.top) {
+              for (let i = 0; i < blocks.length; i++) {
+                const br = blocks[i].getBoundingClientRect();
+                if (e.clientY <= br.bottom + 4) {
+                  destBlk = blocks[i];
+                  atEnd = e.clientX > (br.left + br.width / 2);
+                  break;
+                }
+              }
+            }
+          }
+          if (destBlk) {
             try { flow.focus({ preventScroll: true }); } catch (_) { flow.focus(); }
             const r = document.createRange();
-            r.setStart(firstBlock, 0);
-            r.collapse(true);
-            const s = window.getSelection();
-            if (s) {
-              s.removeAllRanges();
-              s.addRange(r);
+            r.selectNodeContents(destBlk);
+            r.collapse(!atEnd);
+            if (sel) {
+              sel.removeAllRanges();
+              sel.addRange(r);
               savedSelection = r.cloneRange();
             }
-          };
-
-          if (isEmpty) {
-            const firstBlock = blocks[0];
-            const firstBottom = firstBlock ? firstBlock.getBoundingClientRect().bottom : flowRect.top + 28;
-            // Single-clicking the top area (or top margin) of a new/blank page starts cleanly at Top-Left Line 1
-            if (e.clientY <= Math.max(firstBottom + 12, flowRect.top + 72)) {
-              placeCaretAtPageTopLeft();
-              return;
-            }
-            performClickAndType(e.clientX, e.clientY, target, false);
-            return;
           }
-
-          if (!flow.contains(target)) {
-            if (e.clientY < flowRect.top) {
-              placeCaretAtPageTopLeft();
-              return;
-            }
-            performClickAndType(e.clientX, e.clientY, target, false);
-            return;
-          }
-          const lastRect = blocks[blocks.length - 1].getBoundingClientRect();
-          if (e.clientY > lastRect.bottom + 6) {
-            performClickAndType(e.clientX, e.clientY, target, false);
-          }
+          docxWsClickType.scrollTop = keptScrollTop;
         });
       }
 
@@ -5713,6 +5883,8 @@
     document.addEventListener('selectionchange', () => {
       if (window.DocFlow.currentMode === 'edit' && isNodeInActiveDoc(window.getSelection()?.anchorNode)) {
         saveSelection();
+        clearTimeout(selChangeTimer);
+        selChangeTimer = setTimeout(updateToolbarState, 60);
       }
     });
 
@@ -5860,6 +6032,57 @@
       }
 
       if (e.key === 'Backspace' || e.key === 'Delete') {
+        // Fast non-freezing large multi-block selection deletion in standard editor
+        const sel = window.getSelection();
+        if (sel && sel.rangeCount > 0 && !sel.isCollapsed &&
+            !document.body.classList.contains('docx-mode') &&
+            !document.body.classList.contains('slide-deck-mode') &&
+            !editor.querySelector('.excel-spreadsheet-container')) {
+          const range = sel.getRangeAt(0);
+          const anc = range.commonAncestorContainer;
+          const ancEl = anc.nodeType === 1 ? anc : anc.parentElement;
+          if (!ancEl?.closest?.('pre.html-code-view, pre.md-code-view')) {
+            const topChildren = editor.children;
+            if (topChildren.length >= 80) {
+              saveSnapshot(true);
+              const fullEditorRange = document.createRange();
+              fullEditorRange.selectNodeContents(editor);
+              const isAllSelected =
+                range.compareBoundaryPoints(Range.START_TO_START, fullEditorRange) <= 0 &&
+                range.compareBoundaryPoints(Range.END_TO_END, fullEditorRange) >= 0;
+              if (isAllSelected) {
+                e.preventDefault();
+                editor.innerHTML = '<p><br></p>';
+                const r = document.createRange();
+                r.selectNodeContents(editor.firstElementChild);
+                r.collapse(true);
+                sel.removeAllRanges();
+                sel.addRange(r);
+                notifyChange(true);
+                saveSnapshot(true);
+                return;
+              }
+              // Count top-level blocks intersected cleanly in O(N) without Blink block-merge freeze
+              let intersected = 0;
+              for (let i = 0; i < topChildren.length; i++) {
+                if (range.intersectsNode(topChildren[i]) && ++intersected >= 60) break;
+              }
+              if (intersected >= 60) {
+                e.preventDefault();
+                range.deleteContents();
+                if (!editor.firstElementChild && !editor.textContent.trim()) {
+                  editor.innerHTML = '<p><br></p>';
+                }
+                range.collapse(true);
+                sel.removeAllRanges();
+                sel.addRange(range);
+                notifyChange(true);
+                saveSnapshot(true);
+                return;
+              }
+            }
+          }
+        }
         if (!editor._inDeleteSeq) {
           saveSnapshot();
           editor._inDeleteSeq = true;
@@ -6120,36 +6343,12 @@
           return;
         }
 
+        // PPTX slide cards have dedicated Backspace/Delete protection in app.js (preserves card/chrome cleanly)
         const sel = window.getSelection();
         if (sel && sel.rangeCount) {
-          const range = sel.getRangeAt(0);
-          let node = range.commonAncestorContainer;
+          let node = sel.getRangeAt(0).commonAncestorContainer;
           if (node.nodeType === Node.TEXT_NODE) node = node.parentElement;
-
-          const slideCard = node.closest('.pptx-slide-card');
-          if (slideCard) {
-            const cardText = slideCard.textContent.trim();
-            const selText = sel.toString().trim();
-            const isFullSelected = (selText && selText === cardText) ||
-              (range.startContainer === slideCard && range.endContainer === slideCard) ||
-              (range.commonAncestorContainer === slideCard && range.startOffset === 0 && range.endOffset >= slideCard.childNodes.length);
-
-            if (isFullSelected || cardText.length <= 1) {
-              e.preventDefault();
-              e.stopPropagation();
-              slideCard.innerHTML = '<p class="slide-placeholder-text" style="color:var(--text-muted);font-style:italic;margin:0;">Click to add content...</p>';
-              const newRange = document.createRange();
-              const p = slideCard.querySelector('.slide-placeholder-text');
-              if (p) {
-                newRange.selectNodeContents(p);
-                newRange.collapse(true);
-              }
-              sel.removeAllRanges();
-              sel.addRange(newRange);
-              notifyChange();
-              return;
-            }
-          }
+          if (node?.closest?.('.pptx-slide-card')) return;
         }
       }
     });

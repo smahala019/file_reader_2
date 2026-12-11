@@ -29,6 +29,247 @@
     return name.replace(/\.[^.]+$/, '') || 'document';
   }
 
+  let lastParsedDocxMeta = null;
+
+  const UI_CHROME_SELECTOR = [
+    '.df-img-toolbar', '.df-resize-handle', '.df-img-move-handle',
+    '.df-line-plus-btn', '.df-line-move-handle', '.df-line-resize-handle', '.df-line-popover',
+    '.df-table-move-handle', '.df-table-corner-handle', '.df-table-delete-btn',
+    '#dfTableResizeGuide', '#dfImgResizeOverlay', '.df-hf-delete-btn',
+    '.doc-note-close-btn', '.excel-note-close-btn', '.doc-note-tools',
+    '.doc-note-colors', '.doc-note-header-color-btn',
+    '.slide-quick-action-bar', '.slide-plus-action-btn', '.slide-plus-menu',
+    '.slide-overflow-warning', '.docx-resize-handle', '.excel-formula-bar'
+  ].join(', ');
+
+  const TRANSIENT_CHROME_SELECTOR = [
+    '.df-img-toolbar', '.df-resize-handle', '.df-img-move-handle',
+    '.df-line-plus-btn', '.df-line-move-handle', '.df-line-resize-handle', '.df-line-popover',
+    '.df-table-move-handle', '.df-table-corner-handle', '.df-table-delete-btn',
+    '#dfTableResizeGuide', '#dfImgResizeOverlay', '.df-hf-delete-btn', '.docx-resize-handle'
+  ].join(', ');
+
+  const NAMED_HEX_COLORS = {
+    black: '000000', white: 'FFFFFF', red: 'FF0000', green: '008000', blue: '0000FF',
+    yellow: 'FFFF00', orange: 'FFA500', purple: '800080', pink: 'FFC0CB', cyan: '00FFFF',
+    magenta: 'FF00FF', gray: '808080', grey: '808080', silver: 'C0C0C0', maroon: '800000',
+    olive: '808000', lime: '00FF00', teal: '008080', navy: '000080', aqua: '00FFFF',
+    fuchsia: 'FF00FF', gold: 'FFD700', coral: 'FF7F50', tomato: 'FF6347', crimson: 'DC143C',
+    indigo: '4B0082', violet: 'EE82EE', brown: 'A52A2A', amber: 'F59E0B', skyblue: '87CEEB',
+    slate: '64748B', lightgray: 'D3D3D3', lightgrey: 'D3D3D3', darkgray: 'A9A9A9'
+  };
+
+  function toHexColor(col) {
+    if (!col || typeof col !== 'string') return null;
+    const c = col.trim();
+    if (!c || /^(inherit|transparent|initial|unset|none|auto)$/i.test(c)) return null;
+    const named = NAMED_HEX_COLORS[c.toLowerCase()];
+    if (named) return named;
+    if (c.startsWith('#')) {
+      let hex = c.slice(1).trim();
+      if (/^[0-9a-f]{3}$/i.test(hex)) {
+        hex = hex.split('').map(ch => ch + ch).join('');
+      } else if (/^[0-9a-f]{8}$/i.test(hex)) {
+        if (hex.slice(6).toLowerCase() === '00') return null;
+        hex = hex.slice(0, 6);
+      }
+      return /^[0-9a-f]{6}$/i.test(hex) ? hex.toUpperCase() : null;
+    }
+    const m = c.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+    if (m) {
+      if (m[4] !== undefined && parseFloat(m[4]) <= 0.01) return null;
+      const toHex = (n) => Math.max(0, Math.min(255, Math.round(parseFloat(n)))).toString(16).padStart(2, '0');
+      return `${toHex(m[1])}${toHex(m[2])}${toHex(m[3])}`.toUpperCase();
+    }
+    return null;
+  }
+
+  function resolvePageBackground(isDocxActive) {
+    if (isDocxActive) {
+      const wp = document.getElementById('wordpageApp');
+      const v = wp?.style.getPropertyValue('--docx-page-bg')?.trim();
+      if (v && v !== 'transparent') return v;
+      const pageBg = wp?.querySelector('.page')?.style?.backgroundColor;
+      if (pageBg && pageBg !== 'transparent') return pageBg;
+      return '';
+    }
+    const ed = $('#editor');
+    if (ed && ed.style.backgroundColor && ed.style.backgroundColor !== 'transparent') {
+      return ed.style.backgroundColor;
+    }
+    return '';
+  }
+
+  function prepareExportClone(sourceEl, opts = {}) {
+    const { stripInteractiveUi = true, rasterizeCanvases = true } = opts;
+    const container = document.createElement('div');
+    if (!sourceEl) return { clone: container, html: '<p><br></p>' };
+
+    const clone = sourceEl.cloneNode(true);
+
+    // Freeze live <canvas> charts into raster PNG <img> elements while pixels are live
+    if (rasterizeCanvases) {
+      const liveCanvases = Array.from(sourceEl.querySelectorAll('canvas'));
+      const cloneCanvases = Array.from(clone.querySelectorAll('canvas'));
+      cloneCanvases.forEach((cc, idx) => {
+        const live = liveCanvases[idx];
+        let dataUrl = '';
+        let w = cc.width || 0;
+        let h = cc.height || 0;
+        try {
+          if (live && live.width > 0 && live.height > 0) {
+            dataUrl = live.toDataURL('image/png');
+            w = live.offsetWidth || live.width;
+            h = live.offsetHeight || live.height;
+          }
+        } catch (_) {}
+        if (dataUrl) {
+          const img = document.createElement('img');
+          img.src = dataUrl;
+          img.alt = 'Chart';
+          img.className = ((cc.className || '') + ' df-rasterized-canvas').trim();
+          const prevStyle = cc.getAttribute('style') || '';
+          const sizeStyle = (w > 0 && h > 0) ? `width:${Math.round(w)}px;height:${Math.round(h)}px;` : '';
+          img.setAttribute('style', `${prevStyle};${sizeStyle}max-width:100%;display:block;`.replace(/^;+/, ''));
+          cc.replaceWith(img);
+        }
+      });
+    }
+
+    // Snapshot rendered dimensions on live <img> / <svg> elements for OOXML exporters
+    const liveImgs = Array.from(sourceEl.querySelectorAll('img'));
+    const cloneImgs = Array.from(clone.querySelectorAll('img'));
+    cloneImgs.forEach((ci, idx) => {
+      const li = liveImgs[idx];
+      if (!li) return;
+      const w = Math.round(li.offsetWidth || li.naturalWidth || 0);
+      const h = Math.round(li.offsetHeight || li.naturalHeight || 0);
+      if (w > 0 && h > 0) {
+        ci.dataset.dfMeasuredW = String(w);
+        ci.dataset.dfMeasuredH = String(h);
+      }
+    });
+
+    clone.querySelectorAll(stripInteractiveUi ? UI_CHROME_SELECTOR : TRANSIENT_CHROME_SELECTOR).forEach(el => el.remove());
+
+    clone.querySelectorAll('.find-highlight, .find-current').forEach(span => {
+      span.replaceWith(document.createTextNode(span.textContent));
+    });
+    clone.querySelectorAll('.df-selected-img, .df-selected-line, .df-selected-shape, .active-slide').forEach(el => {
+      el.classList.remove('df-selected-img', 'df-selected-line', 'df-selected-shape', 'active-slide');
+      if (el.style?.outline) el.style.outline = '';
+    });
+
+    while (container.firstChild) container.removeChild(container.firstChild);
+    Array.from(clone.childNodes).forEach(n => container.appendChild(n));
+    container.normalize();
+    return { clone: container, html: container.innerHTML };
+  }
+
+  async function svgElementToPngBase64(svgEl, targetW = 140, targetH = 140) {
+    if (!svgEl) return null;
+    try {
+      const svgClone = svgEl.cloneNode(true);
+      if (!svgClone.getAttribute('xmlns')) svgClone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+      // Resolve CSS var(...) and inherited fill/stroke/color values from live DOM before offscreen serialization
+      const rootCS = window.getComputedStyle ? window.getComputedStyle(document.documentElement) : null;
+      const resolveCssVal = (raw, elRef) => {
+        if (!raw || typeof raw !== 'string' || !raw.includes('var(')) return raw;
+        return raw.replace(/var\((--[a-zA-Z0-9_-]+)(?:\s*,\s*([^)]+))?\)/g, (_, vName, fb) => {
+          let resolved = elRef && window.getComputedStyle ? window.getComputedStyle(elRef).getPropertyValue(vName).trim() : '';
+          if (!resolved && rootCS) resolved = rootCS.getPropertyValue(vName).trim();
+          return resolved || (fb ? fb.trim() : '#2563eb');
+        });
+      };
+      const origNodes = [svgEl, ...svgEl.querySelectorAll('*')];
+      const cloneNodes = [svgClone, ...svgClone.querySelectorAll('*')];
+      for (let i = 0; i < Math.min(origNodes.length, cloneNodes.length); i++) {
+        const oe = origNodes[i];
+        const ce = cloneNodes[i];
+        ['fill', 'stroke', 'color', 'stop-color'].forEach(attr => {
+          const av = ce.getAttribute(attr);
+          if (av && av.includes('var(')) ce.setAttribute(attr, resolveCssVal(av, oe));
+        });
+        if (ce.style) {
+          if (ce.style.fill && ce.style.fill.includes('var(')) ce.style.fill = resolveCssVal(ce.style.fill, oe);
+          if (ce.style.stroke && ce.style.stroke.includes('var(')) ce.style.stroke = resolveCssVal(ce.style.stroke, oe);
+          if (ce.style.color && ce.style.color.includes('var(')) ce.style.color = resolveCssVal(ce.style.color, oe);
+        }
+      }
+      const w = Math.max(24, Math.min(900, Math.round(targetW || parseFloat(svgClone.getAttribute('width')) || 140)));
+      const h = Math.max(24, Math.min(900, Math.round(targetH || parseFloat(svgClone.getAttribute('height')) || 140)));
+      svgClone.setAttribute('width', String(w));
+      svgClone.setAttribute('height', String(h));
+      const xml = new XMLSerializer().serializeToString(svgClone);
+      const blobUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(xml);
+      return await new Promise((resolve) => {
+        const img = new Image();
+        const timer = setTimeout(() => resolve(null), 350);
+        img.onload = () => {
+          clearTimeout(timer);
+          try {
+            const c = document.createElement('canvas');
+            c.width = w * 2;
+            c.height = h * 2;
+            const ctx = c.getContext('2d');
+            if (!ctx) { resolve(null); return; }
+            ctx.scale(2, 2);
+            ctx.drawImage(img, 0, 0, w, h);
+            resolve(c.toDataURL('image/png').split(',')[1] || null);
+          } catch (_) {
+            resolve(null);
+          }
+        };
+        img.onerror = () => { clearTimeout(timer); resolve(null); };
+        img.src = blobUrl;
+      });
+    } catch (_) {
+      return null;
+    }
+  }
+
+  const DOCFLOW_PORTABLE_STYLES = `
+    * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+    body { font-family: Georgia, 'Times New Roman', serif; max-width: 816px; margin: 32px auto; padding: 24px 36px; line-height: 1.7; color: #1a1a1a; font-size: 15px; background: #ffffff; }
+    #docflow-html-root, #docflow-content-root { position: relative; min-height: 100%; width: 100%; }
+    h1 { font-size: 28px; margin: 20px 0 10px; font-family: sans-serif; }
+    h2 { font-size: 22px; margin: 18px 0 8px; font-family: sans-serif; }
+    h3 { font-size: 18px; margin: 14px 0 6px; font-family: sans-serif; }
+    table { border-collapse: collapse; width: 100%; margin: 14px 0; }
+    td, th { border: 1px solid #cbd5e1; padding: 8px 12px; vertical-align: top; }
+    th { background: #f1f5f9; font-weight: 600; }
+    img { max-width: 100%; height: auto; border-radius: 4px; }
+    blockquote { border-left: 4px solid #e85d04; padding: 8px 16px; color: #555; background: #fafafa; margin: 14px 0; }
+    a { color: #e85d04; }
+    pre { background: #f4f4f4; border: 1px solid #ddd; border-radius: 6px; padding: 14px; overflow-x: auto; white-space: pre-wrap; word-break: break-word; }
+    code { font-family: 'Courier New', monospace; font-size: 13px; }
+    sup { vertical-align: super; font-size: 0.78em; line-height: 0; }
+    sub { vertical-align: sub; font-size: 0.78em; line-height: 0; }
+    s, strike, del { text-decoration: line-through; }
+    u { text-decoration: underline; }
+    .doc-shape-container { position: relative; display: inline-block; vertical-align: middle; }
+    .doc-shape-container svg { display: block; max-width: 100%; height: auto; }
+    .doc-shape-text-editor { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 8px; pointer-events: none; }
+    .doc-custom-note, .doc-interactive-note, .onenote-sticky-note { border: 1px solid #eab308; background: #fef9c3; border-radius: 6px; padding: 10px 12px; margin: 10px 0; box-shadow: 0 2px 6px rgba(0,0,0,0.08); }
+    .doc-note-header { font-weight: 700; margin-bottom: 6px; padding-bottom: 4px; border-bottom: 1px solid rgba(0,0,0,0.08); }
+    .doc-callout { border: 1px solid #cbd5e1; border-left: 4px solid #0284c7; background: #f0f9ff; border-radius: 6px; padding: 12px 14px; margin: 12px 0; }
+    .doc-chart-container { border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; margin: 12px 0; background: #fff; }
+    .doc-column-grid { display: flex; gap: 20px; margin: 12px 0; }
+    .doc-col-pane { flex: 1; }
+    .cols-2, [data-columns="2"] { column-count: 2; column-gap: 32px; }
+    .cols-3, [data-columns="3"] { column-count: 3; column-gap: 24px; }
+    .doc-page-break { border-top: 2px dashed #cbd5e1; margin: 18px 0; height: 2px; break-after: page; page-break-after: always; }
+    .doc-page-header, .doc-page-footer { font-size: 12px; color: #64748b; padding: 6px 0; border-bottom: 1px solid #e2e8f0; margin-bottom: 12px; }
+    .doc-page-footer { border-bottom: none; border-top: 1px solid #e2e8f0; margin-top: 16px; margin-bottom: 0; }
+    @media print {
+      @page { size: A4 portrait; margin: 14mm 15mm; }
+      body { max-width: none; margin: 0; padding: 0; }
+      pre.html-code-view, pre.md-code-view { border: none !important; background: transparent !important; padding: 0 !important; box-shadow: none !important; }
+      .doc-page-break { border: none; margin: 0; height: 0; visibility: hidden; }
+      img, svg, .doc-shape-container, .doc-chart-container, .doc-custom-note, .onenote-sticky-note, tr { break-inside: avoid; page-break-inside: avoid; }
+    }
+  `;
+
   // ==========================================================================
   // Document Reading & Parsing
   // ==========================================================================
@@ -151,7 +392,18 @@
     if (!content.trim()) content = '<p><br></p>';
 
     const tab = window.DocFlow.UI.Tabs.create(name, content, fileTypeLabel, 'edit');
+    if (ext === 'docx' && lastParsedDocxMeta) {
+      if (lastParsedDocxMeta.docxSettings) tab.docxSettings = lastParsedDocxMeta.docxSettings;
+      if (lastParsedDocxMeta.pageBg) {
+        tab.layoutSettings = Object.assign({}, tab.layoutSettings || {}, { pageColor: lastParsedDocxMeta.pageBg });
+      }
+    }
     window.DocFlow.UI.Tabs.activateTab(tab);
+    if (ext === 'docx' && lastParsedDocxMeta?.pageBg) {
+      document.getElementById('wordpageApp')?.style.setProperty('--docx-page-bg', lastParsedDocxMeta.pageBg);
+      window.DocFlow?.syncPrintPageStyle?.();
+    }
+    lastParsedDocxMeta = null;
     if (window.DocFlow && window.DocFlow.Recent) {
       window.DocFlow.Recent.add({ name, type: fileTypeLabel, content, mode: 'edit', size: file.size });
     }
@@ -206,6 +458,7 @@
 
   // High-Fidelity DOCX Parser (Bug 7: Fonts, styles, links, spacing, alignment, layout, and embedded images)
   async function docxToHtml(arrayBuffer, filename) {
+    lastParsedDocxMeta = null;
     if (typeof window.JSZip === 'undefined') {
       if (window.mammoth) {
         const res = await window.mammoth.convertToHtml({ arrayBuffer });
@@ -216,6 +469,25 @@
 
     try {
       const zip = await window.JSZip.loadAsync(arrayBuffer);
+
+      // Check for DocFlow lossless package metadata + full HTML snapshot first
+      const metaEntry = zip.file('word/docflow-meta.json');
+      const savedHtmlEntry = zip.file('word/content.html');
+      if (metaEntry && savedHtmlEntry) {
+        try {
+          const metaJson = JSON.parse(await metaEntry.async('string'));
+          if (metaJson && metaJson.source === 'DocFlow') {
+            lastParsedDocxMeta = metaJson;
+            const rawSavedHtml = await savedHtmlEntry.async('string');
+            if (rawSavedHtml && rawSavedHtml.trim()) {
+              const docParsed = new DOMParser().parseFromString(rawSavedHtml, 'text/html');
+              const root = docParsed.getElementById('docflow-content-root') || docParsed.body;
+              if (root && root.innerHTML.trim()) return root.innerHTML;
+            }
+          }
+        } catch (_) {}
+      }
+
       const docXmlEntry = zip.file('word/document.xml');
       if (!docXmlEntry) {
         throw new Error('word/document.xml not found in package');
@@ -249,7 +521,12 @@
         try {
           const base64 = await m.entry.async('base64');
           const ext = m.path.split('.').pop().toLowerCase();
-          const mime = ext === 'png' ? 'image/png' : (ext === 'jpg' || ext === 'jpeg') ? 'image/jpeg' : (ext === 'svg' ? 'image/svg+xml' : 'image/png');
+          const mime = ext === 'png' ? 'image/png'
+            : (ext === 'jpg' || ext === 'jpeg') ? 'image/jpeg'
+            : ext === 'gif' ? 'image/gif'
+            : ext === 'webp' ? 'image/webp'
+            : ext === 'svg' ? 'image/svg+xml'
+            : 'image/png';
           const dataUrl = `data:${mime};base64,${base64}`;
           const normalizedPath = m.path.replace(/^word\//i, '');
           mediaMap[normalizedPath] = dataUrl;
@@ -674,6 +951,46 @@
 
     try {
       const zip = await window.JSZip.loadAsync(arrayBuffer);
+
+      // Check for DocFlow lossless presentation snapshot first
+      const pptMetaEntry = zip.file('ppt/docflow-meta.json');
+      const pptHtmlEntry = zip.file('ppt/docflow-presentation.html');
+      if (pptMetaEntry && pptHtmlEntry) {
+        try {
+          const metaJson = JSON.parse(await pptMetaEntry.async('string'));
+          if (metaJson && metaJson.source === 'DocFlow') {
+            const savedPresHtml = await pptHtmlEntry.async('string');
+            if (savedPresHtml && savedPresHtml.trim()) {
+              const docParsed = new DOMParser().parseFromString(savedPresHtml, 'text/html');
+              const root = docParsed.getElementById('docflow-pptx-root') || docParsed.body;
+              if (root && root.innerHTML.trim()) return root.innerHTML;
+            }
+          }
+        } catch (_) {}
+      }
+
+      // Preload all ppt/media/* assets into data URLs
+      const pptMediaMap = {};
+      const pptMediaFiles = [];
+      zip.forEach((relPath, entry) => {
+        if (/^ppt\/media\//i.test(relPath)) pptMediaFiles.push({ relPath, entry });
+      });
+      for (const mf of pptMediaFiles) {
+        try {
+          const b64 = await mf.entry.async('base64');
+          const ext = mf.relPath.split('.').pop().toLowerCase();
+          const mime = ext === 'png' ? 'image/png'
+            : (ext === 'jpg' || ext === 'jpeg') ? 'image/jpeg'
+            : ext === 'gif' ? 'image/gif'
+            : ext === 'webp' ? 'image/webp'
+            : ext === 'svg' ? 'image/svg+xml'
+            : 'image/png';
+          const dataUrl = `data:${mime};base64,${b64}`;
+          pptMediaMap[mf.relPath.toLowerCase()] = dataUrl;
+          pptMediaMap[mf.relPath.split('/').pop().toLowerCase()] = dataUrl;
+        } catch (_) {}
+      }
+
       const slideFileNames = [];
 
       zip.forEach((relativePath) => {
@@ -758,6 +1075,66 @@
           }
         }
 
+        // Load per-slide relationships for images & notes
+        const slideRelsMap = {};
+        const slideBaseName = slidePath.split('/').pop();
+        const slideRelsEntry = zip.file(`ppt/slides/_rels/${slideBaseName}.rels`);
+        if (slideRelsEntry) {
+          try {
+            const relXml = await slideRelsEntry.async('string');
+            const relDoc = parser.parseFromString(relXml, 'application/xml');
+            relDoc.querySelectorAll('Relationship').forEach(rel => {
+              const id = rel.getAttribute('Id');
+              const target = rel.getAttribute('Target') || '';
+              if (id) slideRelsMap[id] = target;
+            });
+          } catch (_) {}
+        }
+
+        // Extract pictures (<p:pic>) and tables (<a:tbl>) into rich slide elements
+        const mediaAndTablesHtml = [];
+        xmlDoc.querySelectorAll('p\\:pic, pic').forEach(pic => {
+          const blip = pic.querySelector('a\\:blip, blip');
+          const rId = blip ? (blip.getAttribute('r:embed') || blip.getAttribute('embed') || blip.getAttribute('r:link')) : null;
+          if (!rId || !slideRelsMap[rId]) return;
+          const target = slideRelsMap[rId];
+          const fileNameKey = target.split('/').pop().toLowerCase();
+          const fullKey = ('ppt/' + target.replace(/^(\.\.\/)+/, '')).toLowerCase();
+          const dataUrl = pptMediaMap[fullKey] || pptMediaMap[fileNameKey];
+          if (!dataUrl) return;
+          const off = pic.querySelector('a\\:off, off');
+          const extNode = pic.querySelector('a\\:ext, ext');
+          let styleStr = 'max-width:90%;max-height:280px;height:auto;border-radius:4px;margin:8px 0;';
+          if (off && extNode) {
+            const cx = parseInt(extNode.getAttribute('cx') || '0', 10);
+            const cy = parseInt(extNode.getAttribute('cy') || '0', 10);
+            if (cx > 0) {
+              const wPct = Math.max(8, Math.min(96, Math.round((cx / (importedRatio === '4:3' ? 9144000 : 12192000)) * 100)));
+              styleStr = `width:${wPct}%;max-width:100%;${cy > 0 ? 'height:auto;' : ''}border-radius:4px;margin:8px 0;`;
+            }
+          }
+          mediaAndTablesHtml.push(`<img src="${dataUrl}" alt="Slide image" style="${styleStr}" draggable="true">`);
+        });
+
+        xmlDoc.querySelectorAll('a\\:tbl, tbl').forEach(tbl => {
+          let tHtml = '<table class="doc-table" style="border-collapse:collapse;width:100%;margin:10px 0;"><tbody>';
+          tbl.querySelectorAll('a\\:tr, tr').forEach(tr => {
+            tHtml += '<tr>';
+            tr.querySelectorAll('a\\:tc, tc').forEach(tc => {
+              let cCss = 'border:1px solid #cbd5e1;padding:6px 10px;';
+              const tcPr = tc.querySelector('a\\:tcPr, tcPr');
+              const fill = tcPr?.querySelector('a\\:solidFill a\\:srgbClr, solidFill srgbClr')?.getAttribute('val');
+              if (fill) cCss += `background-color:#${fill};`;
+              let cellTxt = '';
+              tc.querySelectorAll('a\\:t, t').forEach(tn => { cellTxt += escHtml(tn.textContent || ''); });
+              tHtml += `<td style="${cCss}">${cellTxt || '<br>'}</td>`;
+            });
+            tHtml += '</tr>';
+          });
+          tHtml += '</tbody></table>';
+          mediaAndTablesHtml.push(tHtml);
+        });
+
         // Extract animation info
         let hasAnimation = false;
         const timingNode = xmlDoc.querySelector('p\\:timing, timing');
@@ -838,8 +1215,8 @@
         }
 
         let bodyHtml = '';
-        if (bodyBlocks.length) {
-          bodyHtml = bodyBlocks.join('');
+        if (bodyBlocks.length || mediaAndTablesHtml.length) {
+          bodyHtml = bodyBlocks.join('') + mediaAndTablesHtml.join('');
         } else {
           bodyHtml = '<p style="color:#94a3b8;font-style:italic;">Empty slide content</p>';
         }
@@ -992,40 +1369,88 @@
   // Exporters: HTML, TXT, PDF, Markdown
   // ==========================================================================
 
+  function stripTempExportAttrs(rootEl) {
+    rootEl.querySelectorAll('[data-df-measured-w],[data-df-measured-h]').forEach(el => {
+      el.removeAttribute('data-df-measured-w');
+      el.removeAttribute('data-df-measured-h');
+    });
+    rootEl.querySelectorAll('[contenteditable]').forEach(el => el.removeAttribute('contenteditable'));
+  }
+
+  function hasSiblingRichElements(container, codeSelector) {
+    return Array.from(container.childNodes).some(node => {
+      if (node.nodeType === Node.TEXT_NODE) return node.textContent.trim().length > 0;
+      if (node.nodeType !== Node.ELEMENT_NODE) return false;
+      if (node.matches && node.matches(codeSelector)) return false;
+      const t = node.textContent.trim();
+      return !!(t || node.querySelector('img, svg, canvas, table, hr, .doc-shape-container, .doc-custom-note, .onenote-sticky-note, .doc-chart-container, .doc-custom-line'));
+    });
+  }
+
   function saveAsHtml() {
+    const isDocxActive = !!(window.DocEditor && window.DocEditor.isActive && window.DocEditor.isActive());
     const editor = $('#editor');
-    if (!editor) return;
+    if (!editor && !isDocxActive) return;
     const docTitle = getBaseName();
     let fullDoc = '';
 
-    const codePre = editor.querySelector('pre.html-code-view');
-    if (codePre) {
+    let workingRoot = buildActiveExportClone({ stripInteractiveUi: true, rasterizeCanvases: true }).clone;
+    let docxMeta = isDocxActive ? (window.DocEditor.getSettings?.() || null) : null;
+    if (isDocxActive) {
+      workingRoot.querySelectorAll('img').forEach(ci => {
+        if (!ci.style.width && ci.dataset?.dfMeasuredW) ci.style.width = `${ci.dataset.dfMeasuredW}px`;
+      });
+    }
+
+    const codePre = !isDocxActive ? workingRoot.querySelector('pre.html-code-view') : null;
+    const pageBg = resolvePageBackground(isDocxActive);
+    const hasSiblings = codePre ? hasSiblingRichElements(workingRoot, 'pre.html-code-view') : false;
+    const codePreHasRichFormatting = !!(codePre && (
+      codePre.querySelector('strong, b, em, i, u, s, strike, del, sub, sup, mark, font, span, img, svg, table, ul, ol, h1, h2, h3, h4, h5, h6, [style]') ||
+      codePre.style?.textAlign ||
+      editor?.style?.color ||
+      editor?.style?.fontFamily ||
+      editor?.style?.fontSize
+    ));
+
+    if (codePre && !hasSiblings && !pageBg && !codePreHasRichFormatting) {
       fullDoc = codePre.textContent;
     } else {
-      const cleanHtml = window.DocFlow.Find.getCleanHtml();
+      stripTempExportAttrs(workingRoot);
+      let bodyInner = workingRoot.innerHTML;
+      if (isDocxActive && docxMeta) {
+        const hdr = (docxMeta.showHeader && docxMeta.header) ? `<header class="doc-page-header">${docxMeta.header}</header>` : '';
+        const ftr = (docxMeta.showFooter && docxMeta.footer) ? `<footer class="doc-page-footer">${docxMeta.footer}</footer>` : '';
+        bodyInner = `${hdr}${bodyInner}${ftr}`;
+      }
+      const cols = (!isDocxActive && editor?.dataset?.columns) ? editor.dataset.columns : '';
+      const rootClass = cols ? ` class="cols-${cols}" data-columns="${cols}"` : '';
+      const bgCss = pageBg ? `background-color:${pageBg};` : '';
+      const edStyle = (!isDocxActive && editor)
+        ? [
+            bgCss,
+            editor.style.color ? `color:${editor.style.color};` : '',
+            editor.style.fontFamily ? `font-family:${editor.style.fontFamily};` : '',
+            editor.style.fontSize ? `font-size:${editor.style.fontSize};` : '',
+            editor.style.lineHeight ? `line-height:${editor.style.lineHeight};` : ''
+          ].filter(Boolean).join('')
+        : bgCss;
+
       fullDoc = `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="docflow-generator" content="DocFlow">
   <title>${escHtml(docTitle)}</title>
   <style>
-    body { font-family: Georgia, 'Times New Roman', serif; max-width: 816px; margin: 40px auto; padding: 0 24px; line-height: 1.75; color: #1a1a1a; font-size: 15px; }
-    h1 { font-size: 28px; margin: 24px 0 12px; font-family: sans-serif; }
-    h2 { font-size: 22px; margin: 20px 0 10px; font-family: sans-serif; }
-    h3 { font-size: 18px; margin: 16px 0 8px; font-family: sans-serif; }
-    table { border-collapse: collapse; width: 100%; margin: 16px 0; }
-    td, th { border: 1px solid #ddd; padding: 8px 12px; }
-    th { background: #f5f5f5; font-weight: 600; }
-    img { max-width: 100%; height: auto; border-radius: 4px; }
-    blockquote { border-left: 4px solid #e85d04; padding: 8px 16px; color: #555; background: #fafafa; margin: 16px 0; }
-    a { color: #e85d04; }
-    pre { background: #f4f4f4; border: 1px solid #ddd; border-radius: 6px; padding: 16px; overflow-x: auto; }
-    code { font-family: 'Courier New', monospace; font-size: 13px; }
+${DOCFLOW_PORTABLE_STYLES}
   </style>
 </head>
-<body>
-${cleanHtml}
+<body${edStyle ? ` style="${escHtml(edStyle)}"` : ''}>
+<div id="docflow-html-root"${rootClass}>
+${bodyInner}
+</div>
 </body>
 </html>`;
     }
@@ -1040,10 +1465,33 @@ ${cleanHtml}
   }
 
   function saveAsTxt() {
+    const isDocxActive = !!(window.DocEditor && window.DocEditor.isActive && window.DocEditor.isActive());
     const editor = $('#editor');
-    if (!editor) return;
+    if (!editor && !isDocxActive) return;
     const docTitle = getBaseName();
-    const txtContent = editor.innerText || '';
+    let txtContent = '';
+
+    if (isDocxActive) {
+      txtContent = window.DocEditor.getPlainText ? window.DocEditor.getPlainText() : '';
+    } else {
+      const codePre = editor.querySelector('pre.html-code-view, pre.md-code-view');
+      if (codePre && !hasSiblingRichElements(editor, 'pre.html-code-view, pre.md-code-view')) {
+        txtContent = codePre.textContent || '';
+      } else {
+        const cleaned = prepareExportClone(editor, { stripInteractiveUi: true, rasterizeCanvases: false }).clone;
+        stripTempExportAttrs(cleaned);
+        const probe = document.createElement('div');
+        probe.style.cssText = 'position:fixed;left:-99999px;top:0;width:816px;visibility:hidden;opacity:0;pointer-events:none;white-space:normal;';
+        probe.appendChild(cleaned);
+        document.body.appendChild(probe);
+        try {
+          txtContent = probe.innerText || probe.textContent || '';
+        } finally {
+          probe.remove();
+        }
+      }
+    }
+
     downloadBlob(new Blob([txtContent], { type: 'text/plain;charset=utf-8' }), docTitle + '.txt');
     window.DocFlow.setModified(false);
     window.DocFlow.UI.Tabs.save();
@@ -1053,32 +1501,253 @@ ${cleanHtml}
     showToast('Saved as Plain Text', 'success');
   }
 
+  function hasCustomInlineStyle(el) {
+    if (!el || el.nodeType !== Node.ELEMENT_NODE) return false;
+    const cls = typeof el.className === 'string' ? el.className : '';
+    if (/\b(doc-|df-|slide-|onenote-|excel-|highlight)/.test(cls)) return true;
+    const st = (el.getAttribute('style') || '').toLowerCase();
+    if (!st) return !!(el.getAttribute('color') || el.getAttribute('bgcolor'));
+    return /\b(color|background|background-color|font-size|font-family|text-decoration|text-align|line-height|margin-left|padding|border|position|left|top|float|transform|width|height|box-shadow|border-radius|column)\b/.test(st);
+  }
+
+  function isRichVisualElement(el) {
+    if (!el || el.nodeType !== Node.ELEMENT_NODE) return false;
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'svg' || tag === 'canvas') return true;
+    return !!(el.matches && el.matches([
+      '.doc-shape-container', '.doc-chart-container', '.chart-render-wrapper',
+      '.doc-custom-note', '.doc-interactive-note', '.onenote-sticky-note',
+      '.excel-floating-note', '.doc-note-card', '.doc-callout',
+      '.doc-custom-line', '.doc-column-grid', '.doc-page-break',
+      '.pptx-slide-wrapper', '.pptx-slide-card', '[data-columns]', '.cols-2', '.cols-3'
+    ].join(', ')));
+  }
+
+  function serializeInlineMd(node) {
+    if (!node) return '';
+    if (node.nodeType === Node.TEXT_NODE) return node.textContent || '';
+    if (node.nodeType !== Node.ELEMENT_NODE) return '';
+
+    const tag = node.tagName.toLowerCase();
+    if (tag === 'br') return '  \n';
+    if (isRichVisualElement(node) || node.querySelector('svg, canvas, .doc-shape-container, .doc-custom-note, .onenote-sticky-note, .doc-chart-container')) {
+      return node.outerHTML;
+    }
+
+    if (tag === 'img') {
+      const st = (node.getAttribute('style') || '').toLowerCase();
+      const hasCustomImgStyle = node.hasAttribute('width') || node.hasAttribute('height') ||
+        /\b(width|height|position|left|top|float|transform|border|box-shadow|margin)\b/.test(st);
+      if (hasCustomImgStyle) return node.outerHTML;
+      const alt = (node.getAttribute('alt') || '').replace(/\]/g, '\\]');
+      const src = node.getAttribute('src') || '';
+      return `![${alt}](${src})`;
+    }
+
+    const inner = Array.from(node.childNodes).map(serializeInlineMd).join('');
+    if (hasCustomInlineStyle(node)) return node.outerHTML;
+
+    if (tag === 'strong' || tag === 'b') return inner ? `**${inner}**` : '';
+    if (tag === 'em' || tag === 'i') return inner ? `*${inner}*` : '';
+    if (tag === 's' || tag === 'strike' || tag === 'del') return inner ? `~~${inner}~~` : '';
+    if (tag === 'code') return `\`${node.textContent || ''}\``;
+    if (tag === 'a') {
+      const href = node.getAttribute('href') || '';
+      return `[${inner || href}](${href})`;
+    }
+    if (tag === 'u' || tag === 'sup' || tag === 'sub' || tag === 'mark' || tag === 'span' || tag === 'font') {
+      return node.outerHTML;
+    }
+    return inner;
+  }
+
+  function isSimpleGfmTable(tbl) {
+    if (hasCustomInlineStyle(tbl)) return false;
+    const rows = Array.from(tbl.querySelectorAll('tr'));
+    if (!rows.length) return false;
+    for (const row of rows) {
+      if (hasCustomInlineStyle(row)) return false;
+      for (const cell of row.querySelectorAll('th, td')) {
+        if (cell.hasAttribute('colspan') || cell.hasAttribute('rowspan')) return false;
+        if (hasCustomInlineStyle(cell)) return false;
+        if (cell.querySelector('table, img, svg, .doc-shape-container, .doc-custom-note, .doc-chart-container, span[style], font')) return false;
+      }
+    }
+    return true;
+  }
+
+  function domToRichMarkdown(container, pageMeta = {}) {
+    const chunks = [];
+    let hasAbsoluteChildren = false;
+
+    const pushBlock = (txt) => {
+      if (txt !== undefined && txt !== null && String(txt).length > 0) chunks.push(String(txt));
+    };
+
+    const serializeBlock = (el) => {
+      if (el.nodeType === Node.TEXT_NODE) {
+        const t = el.textContent.trim();
+        if (t) pushBlock(t);
+        return;
+      }
+      if (el.nodeType !== Node.ELEMENT_NODE) return;
+
+      const tag = el.tagName.toLowerCase();
+      if (/\bposition\s*:\s*absolute\b/i.test(el.getAttribute('style') || '') || el.querySelector('[style*="position: absolute"], [style*="position:absolute"]')) {
+        hasAbsoluteChildren = true;
+      }
+
+      if (tag === 'pre') {
+        if (el.classList.contains('md-code-view')) {
+          const hasRich = !!(el.querySelector('strong, b, em, i, u, s, strike, del, sub, sup, mark, font, span, img, svg, table, ul, ol, h1, h2, h3, h4, h5, h6, [style]') || el.style?.textAlign);
+          if (hasRich) {
+            pushBlock(el.outerHTML);
+          } else {
+            pushBlock(el.textContent || '');
+          }
+          return;
+        }
+        const codeTxt = el.textContent || '';
+        pushBlock(`\`\`\`\n${codeTxt.replace(/\n$/, '')}\n\`\`\``);
+        return;
+      }
+
+      if (el.classList?.contains('doc-page-break')) {
+        pushBlock('<div class="doc-page-break" style="border:none;page-break-after:always;break-after:page;"></div>');
+        return;
+      }
+
+      if (isRichVisualElement(el) || el.querySelector('.doc-shape-container, .doc-chart-container, .doc-custom-note, .onenote-sticky-note, .doc-custom-line, svg')) {
+        pushBlock(el.outerHTML);
+        return;
+      }
+
+      if (tag === 'hr') {
+        if (hasCustomInlineStyle(el)) pushBlock(el.outerHTML);
+        else pushBlock('---');
+        return;
+      }
+
+      if (/^h[1-6]$/.test(tag)) {
+        if (hasCustomInlineStyle(el) || el.querySelector('[style], font, u, mark, img')) {
+          pushBlock(el.outerHTML);
+        } else {
+          const level = '#'.repeat(parseInt(tag.charAt(1), 10));
+          pushBlock(`${level} ${Array.from(el.childNodes).map(serializeInlineMd).join('').trim()}`);
+        }
+        return;
+      }
+
+      if (tag === 'blockquote') {
+        if (hasCustomInlineStyle(el) || el.querySelector('[style], font, table, img, svg')) {
+          pushBlock(el.outerHTML);
+        } else {
+          const txt = Array.from(el.childNodes).map(serializeInlineMd).join('').trim();
+          pushBlock(txt.split('\n').map(l => `> ${l}`).join('\n'));
+        }
+        return;
+      }
+
+      if (tag === 'ul' || tag === 'ol') {
+        if (hasCustomInlineStyle(el) || el.querySelector('li[style], [style*="position"]')) {
+          pushBlock(el.outerHTML);
+        } else {
+          const items = Array.from(el.children).filter(c => c.tagName.toLowerCase() === 'li');
+          const lines = items.map((li, idx) => {
+            const prefix = tag === 'ol' ? `${idx + 1}. ` : '- ';
+            return prefix + Array.from(li.childNodes).map(serializeInlineMd).join('').trim();
+          });
+          pushBlock(lines.join('\n'));
+        }
+        return;
+      }
+
+      if (tag === 'table') {
+        if (!isSimpleGfmTable(el)) {
+          if (!el.style.borderCollapse) el.style.borderCollapse = 'collapse';
+          el.querySelectorAll('th, td').forEach(cell => {
+            if (!cell.style.border) cell.style.border = '1px solid #cbd5e1';
+            if (!cell.style.padding) cell.style.padding = '6px 10px';
+          });
+          pushBlock(el.outerHTML);
+        } else {
+          const rows = Array.from(el.querySelectorAll('tr'));
+          const grid = rows.map(r => Array.from(r.querySelectorAll('th, td')).map(c =>
+            Array.from(c.childNodes).map(serializeInlineMd).join('').replace(/\s*\n\s*/g, ' ').replace(/\|/g, '\\|').trim()
+          ));
+          if (grid.length && grid[0].length) {
+            const colCount = Math.max(...grid.map(r => r.length));
+            const padRow = (r) => Array.from({ length: colCount }, (_, i) => r[i] || '').join(' | ');
+            const mdRows = [`| ${padRow(grid[0])} |`, `| ${Array(colCount).fill('---').join(' | ')} |`];
+            for (let i = 1; i < grid.length; i++) mdRows.push(`| ${padRow(grid[i])} |`);
+            pushBlock(mdRows.join('\n'));
+          }
+        }
+        return;
+      }
+
+      if (tag === 'img') {
+        pushBlock(serializeInlineMd(el));
+        return;
+      }
+
+      if (tag === 'p' || tag === 'div' || tag === 'section' || tag === 'article' || tag === 'header' || tag === 'footer') {
+        if (hasCustomInlineStyle(el)) {
+          pushBlock(el.outerHTML);
+          return;
+        }
+        const onlyBlocks = tag === 'div' && Array.from(el.children).some(c => /^(p|div|h[1-6]|ul|ol|table|blockquote|pre|hr)$/i.test(c.tagName));
+        if (onlyBlocks) {
+          Array.from(el.childNodes).forEach(serializeBlock);
+          return;
+        }
+        const inlineOut = Array.from(el.childNodes).map(serializeInlineMd).join('').trim();
+        if (inlineOut) pushBlock(inlineOut);
+        return;
+      }
+
+      pushBlock(serializeInlineMd(el));
+    };
+
+    Array.from(container.childNodes).forEach(serializeBlock);
+    let bodyMd = chunks.join('\n\n').trim();
+
+    const pageStyles = [];
+    if (hasAbsoluteChildren) pageStyles.push('position:relative', 'min-height:420px');
+    if (pageMeta.pageBg) pageStyles.push(`background-color:${pageMeta.pageBg}`, 'padding:20px 24px', 'border-radius:6px');
+    if (pageMeta.columns && Number(pageMeta.columns) > 1) pageStyles.push(`column-count:${pageMeta.columns}`, 'column-gap:28px');
+
+    if (pageStyles.length > 0 && bodyMd) {
+      bodyMd = `<div data-docflow-page="1" style="${pageStyles.join(';')};">\n\n${bodyMd}\n\n</div>`;
+    }
+    return bodyMd;
+  }
+
   function saveAsMarkdown() {
+    const isDocxActive = !!(window.DocEditor && window.DocEditor.isActive && window.DocEditor.isActive());
     const editor = $('#editor');
-    if (!editor) return;
+    if (!editor && !isDocxActive) return;
     const docTitle = getBaseName();
-    const mdPre = editor.querySelector('pre.md-code-view');
-    if (mdPre) {
-      md = mdPre.textContent;
+    let md = '';
+
+    let workingRoot = buildActiveExportClone({ stripInteractiveUi: true, rasterizeCanvases: true }).clone;
+
+    stripTempExportAttrs(workingRoot);
+    const mdPre = !isDocxActive ? workingRoot.querySelector('pre.md-code-view') : null;
+    const pageBg = resolvePageBackground(isDocxActive);
+    const columns = (!isDocxActive && editor?.dataset?.columns) ? editor.dataset.columns : '';
+    const mdPreHasRichFormatting = !!(mdPre && (
+      mdPre.querySelector('strong, b, em, i, u, s, strike, del, sub, sup, mark, font, span, img, svg, table, ul, ol, h1, h2, h3, h4, h5, h6, [style]') ||
+      mdPre.style?.textAlign ||
+      editor?.style?.color ||
+      editor?.style?.fontFamily ||
+      editor?.style?.fontSize
+    ));
+
+    if (mdPre && !hasSiblingRichElements(workingRoot, 'pre.md-code-view') && !pageBg && !columns && !mdPreHasRichFormatting) {
+      md = mdPre.textContent || '';
     } else {
-      // Structured HTML to Markdown conversion
-      md = md
-        .replace(/<h1>(.*?)<\/h1>/gi, '# $1\n\n')
-        .replace(/<h2>(.*?)<\/h2>/gi, '## $1\n\n')
-        .replace(/<h3>(.*?)<\/h3>/gi, '### $1\n\n')
-        .replace(/<h4>(.*?)<\/h4>/gi, '#### $1\n\n')
-        .replace(/<strong>(.*?)<\/strong>/gi, '**$1**')
-        .replace(/<b>(.*?)<\/b>/gi, '**$1**')
-        .replace(/<em>(.*?)<\/em>/gi, '*$1*')
-        .replace(/<i>(.*?)<\/i>/gi, '*$1*')
-        .replace(/<img[^>]*src="([^"]*)"[^>]*alt="([^"]*)"[^>]*>/gi, '![$2]($1)\n')
-        .replace(/<img[^>]*src="([^"]*)"[^>]*>/gi, '![]($1)\n')
-        .replace(/<a[^>]*href="([^"]*)"[^>]*>(.*?)<\/a>/gi, '[$2]($1)')
-        .replace(/<blockquote>(.*?)<\/blockquote>/gi, '> $1\n\n')
-        .replace(/<hr[^>]*>/gi, '\n---\n\n')
-        .replace(/<p>(.*?)<\/p>/gi, '$1\n\n')
-        .replace(/<br\s*\/?>/gi, '\n')
-        .replace(/<[^>]+>/g, '');
+      md = domToRichMarkdown(workingRoot, { pageBg, columns });
     }
 
     const mdTrimmed = md.trim();
@@ -1088,7 +1757,7 @@ ${cleanHtml}
     if (window.DocFlow && window.DocFlow.Recent) {
       window.DocFlow.Recent.updateContent(docTitle + '.md', mdTrimmed, new Blob([mdTrimmed]).size);
     }
-    showToast('Exported as Markdown', 'success');
+    showToast('Saved as Markdown (.md)', 'success');
   }
 
   async function exportAsPdf() {
@@ -1153,8 +1822,50 @@ ${cleanHtml}
   // Preserving Complete Document Formatting
   // ==========================================================================
 
+  function buildActiveExportClone(opts = {}) {
+    const isDocxActive = !!(window.DocEditor && window.DocEditor.isActive && window.DocEditor.isActive());
+    const editor = $('#editor');
+    if (isDocxActive) {
+      const liveFlow = document.querySelector('#wordpageApp .doc-flow');
+      const liveCanvasMap = Array.from(document.querySelectorAll('#wordpageApp .doc-flow canvas')).map(c => {
+        try { return { src: c.toDataURL('image/png'), w: c.offsetWidth || c.width, h: c.offsetHeight || c.height }; }
+        catch (_) { return null; }
+      });
+      const tmp = document.createElement('div');
+      tmp.innerHTML = window.DocEditor.getContentHtml();
+      Array.from(tmp.querySelectorAll('canvas')).forEach((cc, i) => {
+        const snap = liveCanvasMap[i];
+        if (snap && snap.src) {
+          const img = document.createElement('img');
+          img.src = snap.src;
+          img.alt = 'Chart';
+          img.className = ((cc.className || '') + ' df-rasterized-canvas').trim();
+          img.style.cssText = `width:${Math.round(snap.w || 360)}px;height:${Math.round(snap.h || 220)}px;max-width:100%;display:block;`;
+          cc.replaceWith(img);
+        }
+      });
+      const res = prepareExportClone(tmp, { stripInteractiveUi: opts.stripInteractiveUi !== false, rasterizeCanvases: false });
+      if (liveFlow) {
+        const liveImgs = Array.from(document.querySelectorAll('#wordpageApp .doc-flow img'));
+        Array.from(res.clone.querySelectorAll('img')).forEach((ci, idx) => {
+          const li = liveImgs[idx];
+          if (!li) return;
+          const w = Math.round(li.offsetWidth || li.naturalWidth || 0);
+          const h = Math.round(li.offsetHeight || li.naturalHeight || 0);
+          if (w > 0 && h > 0) {
+            ci.dataset.dfMeasuredW = String(w);
+            ci.dataset.dfMeasuredH = String(h);
+          }
+        });
+      }
+      return { isDocxActive, clone: res.clone, html: res.clone.innerHTML };
+    }
+    const res = prepareExportClone(editor, opts);
+    return { isDocxActive, clone: res.clone, html: res.clone.innerHTML };
+  }
+
   async function saveAsDocx() {
-    const isDocxActive = window.DocEditor && window.DocEditor.isActive && window.DocEditor.isActive();
+    const isDocxActive = !!(window.DocEditor && window.DocEditor.isActive && window.DocEditor.isActive());
     const editor = $('#editor');
     if (!editor && !isDocxActive) return;
     const docTitle = getBaseName();
@@ -1167,12 +1878,17 @@ ${cleanHtml}
       }
 
       const zip = new window.JSZip();
-      let cleanHtml = '';
-      if (isDocxActive) {
-        cleanHtml = window.DocEditor.getContentHtml();
-      } else {
-        cleanHtml = (window.DocFlow?.Find?.getCleanHtml ? window.DocFlow.Find.getCleanHtml() : editor.innerHTML) || '<p><br></p>';
-      }
+      const docxSettings = isDocxActive ? (window.DocEditor.getSettings?.() || null) : null;
+      const pageBg = resolvePageBackground(isDocxActive);
+
+      // 1. Lossless HTML snapshot (keeps shape SVGs, GIFs, notes, charts & styles for DocFlow reopen)
+      const losslessExport = buildActiveExportClone({ stripInteractiveUi: false, rasterizeCanvases: true });
+      stripTempExportAttrs(losslessExport.clone);
+      const losslessHtml = losslessExport.clone.innerHTML || '<p><br></p>';
+
+      // 2. Clean OOXML working DOM (strips interactive editor chrome, rasterizes charts/SVGs for Word)
+      const ooxmlExport = buildActiveExportClone({ stripInteractiveUi: true, rasterizeCanvases: true });
+      const tempDiv = ooxmlExport.clone;
 
       const xmlEsc = (str) => {
         if (!str) return '';
@@ -1182,19 +1898,6 @@ ${cleanHtml}
           .replace(/>/g, '&gt;')
           .replace(/"/g, '&quot;')
           .replace(/'/g, '&apos;');
-      };
-
-      const toHexColor = (col) => {
-        if (!col || col === 'inherit' || col === 'transparent' || col === 'initial') return null;
-        if (col.startsWith('#')) return col.replace('#', '').trim();
-        const m = col.match(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/i);
-        if (m) {
-          const r = parseInt(m[1], 10).toString(16).padStart(2, '0');
-          const g = parseInt(m[2], 10).toString(16).padStart(2, '0');
-          const b = parseInt(m[3], 10).toString(16).padStart(2, '0');
-          return `${r}${g}${b}`.toUpperCase();
-        }
-        return null;
       };
 
       const toHalfPoints = (sizeStr) => {
@@ -1207,25 +1910,87 @@ ${cleanHtml}
       };
 
       const mediaList = [];
-      const tempDiv = document.createElement('div');
-      tempDiv.innerHTML = cleanHtml;
+      const registerDataUrlMedia = (src, fallbackW = 480, fallbackH = 320, el = null) => {
+        if (!src || !src.startsWith('data:image/')) return null;
+        const match = src.match(/^data:image\/([a-zA-Z0-9\+\-]+);base64,(.+)$/);
+        if (!match) return null;
+        let ext = match[1].toLowerCase().replace('svg+xml', 'svg').replace('jpeg', 'jpg');
+        if (!['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(ext)) ext = 'png';
+        const base64Data = match[2];
+        const rId = 'rIdImg' + (mediaList.length + 1);
+        const fileName = `image${mediaList.length + 1}.${ext}`;
+
+        let wPx = el ? (parseFloat(el.dataset?.dfMeasuredW) || parseFloat(el.style?.width) || parseFloat(el.getAttribute('width')) || el.naturalWidth || fallbackW) : fallbackW;
+        let hPx = el ? (parseFloat(el.dataset?.dfMeasuredH) || parseFloat(el.style?.height) || parseFloat(el.getAttribute('height')) || el.naturalHeight || fallbackH) : fallbackH;
+        if (!wPx || isNaN(wPx) || wPx <= 0) wPx = fallbackW;
+        if (!hPx || isNaN(hPx) || hPx <= 0) hPx = Math.round(wPx * (fallbackH / fallbackW));
+        const maxWPx = 620;
+        if (wPx > maxWPx) {
+          hPx = Math.round(hPx * (maxWPx / wPx));
+          wPx = maxWPx;
+        }
+        const cx = Math.max(457200, Math.round(wPx * 9525));
+        const cy = Math.max(304800, Math.round(hPx * 9525));
+
+        mediaList.push({ rId, fileName, ext, base64Data, cx, cy });
+        return { rId, cx, cy };
+      };
+
+      // Rasterize inline SVG shapes/diagrams for external Word OOXML compatibility
+      const svgShapes = Array.from(tempDiv.querySelectorAll('.doc-shape-container svg, svg'));
+      for (const svgEl of svgShapes) {
+        if (!svgEl.closest('body') && !tempDiv.contains(svgEl)) continue;
+        const container = svgEl.closest('.doc-shape-container') || svgEl.parentElement;
+        const w = parseFloat(container?.style?.width) || parseFloat(svgEl.getAttribute('width')) || 140;
+        const h = parseFloat(container?.style?.height) || parseFloat(svgEl.getAttribute('height')) || 140;
+        const pngB64 = await svgElementToPngBase64(svgEl, w, h);
+        if (pngB64) {
+          const repImg = document.createElement('img');
+          repImg.src = `data:image/png;base64,${pngB64}`;
+          repImg.alt = 'Shape';
+          repImg.dataset.dfMeasuredW = String(Math.round(w));
+          repImg.dataset.dfMeasuredH = String(Math.round(h));
+          svgEl.replaceWith(repImg);
+        }
+      }
 
       const imgElements = Array.from(tempDiv.querySelectorAll('img'));
       for (const img of imgElements) {
-        const src = img.getAttribute('src') || '';
-        if (src.startsWith('data:image/')) {
-          const match = src.match(/^data:image\/([a-zA-Z0-9\+\-]+);base64,(.+)$/);
-          if (match) {
-            let ext = match[1].toLowerCase().replace('svg+xml', 'svg').replace('jpeg', 'jpg');
-            if (ext !== 'png' && ext !== 'jpg' && ext !== 'jpeg' && ext !== 'gif') ext = 'png';
-            const base64Data = match[2];
-            const rId = 'rIdImg' + (mediaList.length + 1);
-            const fileName = `image${mediaList.length + 1}.${ext}`;
-            mediaList.push({ rId, fileName, ext, base64Data });
-            img.dataset.docxRid = rId;
-          }
+        const meta = registerDataUrlMedia(img.getAttribute('src') || '', 420, 280, img);
+        if (meta) {
+          img.dataset.docxRid = meta.rId;
+          img.dataset.docxCx = String(meta.cx);
+          img.dataset.docxCy = String(meta.cy);
         }
       }
+
+      const buildImageDrawingXml = (rId, cx, cy) => `
+        <w:r>
+          <w:drawing>
+            <wp:inline distT="0" distB="0" distL="0" distR="0">
+              <wp:extent cx="${cx}" cy="${cy}"/>
+              <wp:docPr id="${Math.floor(Math.random() * 100000) + 10}" name="Picture"/>
+              <a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+                <a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">
+                  <pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">
+                    <pic:nvPicPr>
+                      <pic:cNvPr id="0" name="Picture"/>
+                      <pic:cNvPicPr/>
+                    </pic:nvPicPr>
+                    <pic:blipFill>
+                      <a:blip r:embed="${rId}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/>
+                      <a:stretch><a:fillRect/></a:stretch>
+                    </pic:blipFill>
+                    <pic:spPr>
+                      <a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm>
+                      <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+                    </pic:spPr>
+                  </pic:pic>
+                </a:graphicData>
+              </a:graphic>
+            </wp:inline>
+          </w:drawing>
+        </w:r>`;
 
       function convertNodesToWml(container) {
         let wml = '';
@@ -1245,42 +2010,18 @@ ${cleanHtml}
               } else if (tag === 'img') {
                 const rId = node.dataset.docxRid;
                 if (rId) {
-                  inner += `
-                    <w:r>
-                      <w:drawing>
-                        <wp:inline distT="0" distB="0" distL="0" distR="0">
-                          <wp:extent cx="4572000" cy="3048000"/>
-                          <wp:docPr id="${Math.floor(Math.random() * 100000)}" name="Picture"/>
-                          <a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
-                            <a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">
-                              <pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">
-                                <pic:nvPicPr>
-                                  <pic:cNvPr id="0" name="Picture"/>
-                                  <pic:cNvPicPr/>
-                                </pic:nvPicPr>
-                                <pic:blipFill>
-                                  <a:blip r:embed="${rId}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/>
-                                  <a:stretch><a:fillRect/></a:stretch>
-                                </pic:blipFill>
-                                <pic:spPr>
-                                  <a:xfrm><a:off x="0" y="0"/><a:ext cx="4572000" cy="3048000"/></a:xfrm>
-                                  <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
-                                </pic:spPr>
-                              </pic:pic>
-                            </a:graphicData>
-                          </a:graphic>
-                        </wp:inline>
-                      </w:drawing>
-                    </w:r>`;
+                  inner += buildImageDrawingXml(rId, node.dataset.docxCx || '4572000', node.dataset.docxCy || '3048000');
                 }
               } else {
-                const computed = node.style;
+                const computed = node.style || {};
                 const isBold = tag === 'strong' || tag === 'b' || computed.fontWeight === 'bold' || parseInt(computed.fontWeight, 10) >= 600;
                 const isItalic = tag === 'em' || tag === 'i' || computed.fontStyle === 'italic';
                 const isUnderline = tag === 'u' || (computed.textDecoration && computed.textDecoration.includes('underline'));
-                const isStrike = tag === 's' || tag === 'strike' || (computed.textDecoration && computed.textDecoration.includes('line-through'));
-                const hexColor = toHexColor(computed.color);
-                const hexBg = toHexColor(computed.backgroundColor);
+                const isStrike = tag === 's' || tag === 'strike' || tag === 'del' || (computed.textDecoration && computed.textDecoration.includes('line-through'));
+                const isSup = tag === 'sup' || computed.verticalAlign === 'super';
+                const isSub = tag === 'sub' || computed.verticalAlign === 'sub';
+                const hexColor = toHexColor(computed.color || node.getAttribute('color'));
+                const hexBg = toHexColor(computed.backgroundColor || (tag === 'mark' ? '#fef08a' : ''));
                 const halfPts = toHalfPoints(computed.fontSize);
                 const fontFamily = computed.fontFamily ? computed.fontFamily.replace(/['"]/g, '').split(',')[0].trim() : null;
 
@@ -1289,6 +2030,8 @@ ${cleanHtml}
                 if (isItalic) rPr += '<w:i/>';
                 if (isUnderline) rPr += '<w:u w:val="single"/>';
                 if (isStrike) rPr += '<w:strike/>';
+                if (isSup) rPr += '<w:vertAlign w:val="superscript"/>';
+                else if (isSub) rPr += '<w:vertAlign w:val="subscript"/>';
                 if (fontFamily) rPr += `<w:rFonts w:ascii="${xmlEsc(fontFamily)}" w:hAnsi="${xmlEsc(fontFamily)}"/>`;
                 if (halfPts) rPr += `<w:sz w:val="${halfPts}"/>`;
                 if (hexColor) rPr += `<w:color w:val="${hexColor}"/>`;
@@ -1307,7 +2050,33 @@ ${cleanHtml}
 
         const processBlock = (el) => {
           const tag = el.tagName ? el.tagName.toLowerCase() : '';
-          
+
+          if (el.classList?.contains('doc-page-break')) {
+            return '<w:p><w:r><w:br w:type="page"/></w:r></w:p>';
+          }
+
+          if (el.classList?.contains('doc-custom-note') || el.classList?.contains('doc-interactive-note') || el.classList?.contains('onenote-sticky-note') || el.classList?.contains('doc-callout')) {
+            const bgFill = toHexColor(el.style?.backgroundColor) || (el.classList.contains('doc-callout') ? 'F0F9FF' : 'FEF9C3');
+            const brdCol = toHexColor(el.style?.borderColor) || (el.classList.contains('doc-callout') ? '0284C7' : 'EAB308');
+            const noteInner = processChildNodes(el) || `<w:r><w:t xml:space="preserve">${xmlEsc(el.innerText || '')}</w:t></w:r>`;
+            return `
+              <w:tbl>
+                <w:tblPr><w:tblW w:w="9000" w:type="dxa"/></w:tblPr>
+                <w:tr><w:tc>
+                  <w:tcPr>
+                    <w:shd w:val="clear" w:color="auto" w:fill="${bgFill}"/>
+                    <w:tcBorders>
+                      <w:top w:val="single" w:sz="8" w:space="0" w:color="${brdCol}"/>
+                      <w:left w:val="single" w:sz="16" w:space="0" w:color="${brdCol}"/>
+                      <w:bottom w:val="single" w:sz="8" w:space="0" w:color="${brdCol}"/>
+                      <w:right w:val="single" w:sz="8" w:space="0" w:color="${brdCol}"/>
+                    </w:tcBorders>
+                  </w:tcPr>
+                  <w:p>${noteInner}</w:p>
+                </w:tc></w:tr>
+              </w:tbl><w:p><w:r><w:t></w:t></w:r></w:p>`;
+          }
+
           if (tag === 'table' || el.classList?.contains('excel-grid-table')) {
             let tblXml = '<w:tbl>';
             tblXml += `
@@ -1364,6 +2133,9 @@ ${cleanHtml}
           else if (align === 'justify') pPr += '<w:jc w:val="both"/>';
           else if (align === 'left') pPr += '<w:jc w:val="left"/>';
 
+          const pBg = toHexColor(el.style?.backgroundColor);
+          if (pBg) pPr += `<w:shd w:val="clear" w:color="auto" w:fill="${pBg}"/>`;
+
           if (el.style?.lineHeight) {
             const lhVal = parseFloat(el.style.lineHeight);
             if (!isNaN(lhVal)) {
@@ -1401,10 +2173,13 @@ ${cleanHtml}
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
   <Default Extension="html" ContentType="text/html"/>
+  <Default Extension="json" ContentType="application/json"/>
   <Default Extension="png" ContentType="image/png"/>
   <Default Extension="jpg" ContentType="image/jpeg"/>
   <Default Extension="jpeg" ContentType="image/jpeg"/>
   <Default Extension="gif" ContentType="image/gif"/>
+  <Default Extension="webp" ContentType="image/webp"/>
+  <Default Extension="svg" ContentType="image/svg+xml"/>
   <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
   <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
 </Types>`;
@@ -1465,35 +2240,44 @@ ${cleanHtml}
   </w:style>
 </w:styles>`);
 
+      zip.file('word/docflow-meta.json', JSON.stringify({
+        source: 'DocFlow',
+        version: 2,
+        pageBg: pageBg || '',
+        docxSettings
+      }));
+
       const fullHtmlDoc = `<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8">
   <title>${xmlEsc(docTitle)}</title>
   <style>
-    body { font-family: 'Calibri', 'Segoe UI', Arial, sans-serif; font-size: 14pt; color: #0f172a; line-height: 1.6; }
-    h1 { font-size: 26pt; margin: 20pt 0 10pt; color: #0f172a; }
-    h2 { font-size: 20pt; margin: 16pt 0 8pt; color: #1e293b; }
-    h3 { font-size: 16pt; margin: 14pt 0 6pt; color: #334155; }
-    table { border-collapse: collapse; width: 100%; margin: 12pt 0; }
-    th, td { border: 1px solid #cbd5e1; padding: 6pt 10pt; }
-    th { background: #f1f5f9; font-weight: 700; }
-    img { max-width: 100%; height: auto; }
-    blockquote { border-left: 4px solid #d45500; margin: 12pt 0; padding-left: 12pt; color: #475569; }
+${DOCFLOW_PORTABLE_STYLES}
   </style>
 </head>
-<body>
-${cleanHtml}
+<body${pageBg ? ` style="background-color:${xmlEsc(pageBg)};"` : ''}>
+<div id="docflow-content-root">
+${losslessHtml}
+</div>
 </body>
 </html>`;
       zip.file('word/content.html', fullHtmlDoc);
 
+      const pageWmm = Number(docxSettings?.config?.pageW) || 210;
+      const pageHmm = Number(docxSettings?.config?.pageH) || 297;
+      const pgWTwips = Math.round(pageWmm * 56.6929);
+      const pgHTwips = Math.round(pageHmm * 56.6929);
+      const pageHexBg = toHexColor(pageBg);
+      const bgNodeXml = pageHexBg ? `<w:background w:color="${pageHexBg}"/>` : '';
+
       const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">
+  ${bgNodeXml}
   <w:body>
     ${bodyWml}
     <w:sectPr>
-      <w:pgSz w:w="12240" w:h="15840"/>
+      <w:pgSz w:w="${pgWTwips}" w:h="${pgHTwips}"/>
       <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>
     </w:sectPr>
   </w:body>
@@ -1509,7 +2293,7 @@ ${cleanHtml}
       window.DocFlow.setModified(false);
       window.DocFlow.UI.Tabs.save();
       if (window.DocFlow && window.DocFlow.Recent) {
-        window.DocFlow.Recent.updateContent(docTitle + '.docx', cleanHtml, blob.size);
+        window.DocFlow.Recent.updateContent(docTitle + '.docx', losslessHtml, blob.size);
       }
       showToast('Saved as Word (.docx)', 'success');
     } catch (err) {
@@ -1617,7 +2401,6 @@ ${cleanHtml}
       }
 
       const zip = new window.JSZip();
-
       const xmlEsc = (str) => {
         if (!str) return '';
         return String(str)
@@ -1628,96 +2411,391 @@ ${cleanHtml}
           .replace(/'/g, '&apos;');
       };
 
-      const toHexColor = (col) => {
-        if (!col || col === 'inherit' || col === 'transparent' || col === 'initial') return null;
-        if (col.startsWith('#')) return col.replace('#', '').trim();
-        const m = col.match(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/i);
-        if (m) {
-          const r = parseInt(m[1], 10).toString(16).padStart(2, '0');
-          const g = parseInt(m[2], 10).toString(16).padStart(2, '0');
-          const b = parseInt(m[3], 10).toString(16).padStart(2, '0');
-          return `${r}${g}${b}`.toUpperCase();
-        }
-        return null;
+      const isRatio4x3 = document.body.classList.contains('ppt-standard-4-3') ||
+        !!editor.querySelector('[data-slide-ratio="4:3"]');
+      const slideCxEmu = isRatio4x3 ? 9144000 : 12192000;
+      const slideCyEmu = 6858000;
+
+      // 1. Lossless presentation HTML snapshot (retains exact slides, GIFs, SVG shapes, charts, sticky notes, tables, speaker notes)
+      const losslessExport = prepareExportClone(editor, { stripInteractiveUi: false, rasterizeCanvases: true });
+      stripTempExportAttrs(losslessExport.clone);
+      const losslessPptHtml = losslessExport.clone.innerHTML || '';
+
+      zip.file('ppt/docflow-meta.json', JSON.stringify({
+        source: 'DocFlow',
+        version: 2,
+        slideRatio: isRatio4x3 ? '4:3' : '16:9'
+      }));
+      zip.file('ppt/docflow-presentation.html', `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${xmlEsc(docTitle)}</title></head><body><div id="docflow-pptx-root">${losslessPptHtml}</div></body></html>`);
+
+      // 2. Standards-compliant OOXML generation for external PowerPoint / LibreOffice viewers
+      const pptMediaList = [];
+      const addPptMedia = (dataUrl) => {
+        if (!dataUrl || !dataUrl.startsWith('data:image/')) return null;
+        const m = dataUrl.match(/^data:image\/([a-zA-Z0-9\+\-]+);base64,(.+)$/);
+        if (!m) return null;
+        let ext = m[1].toLowerCase().replace('svg+xml', 'svg').replace('jpeg', 'jpg');
+        if (!['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(ext)) ext = 'png';
+        const fileName = `media${pptMediaList.length + 1}.${ext}`;
+        pptMediaList.push({ fileName, ext, base64Data: m[2] });
+        return fileName;
       };
 
-      const slideElements = Array.from(editor.querySelectorAll('.pptx-slide-card, .pptx-slide-wrapper'));
-      const slidesData = [];
+      const toSlideBoxEmu = (liveEl, cardEl, cardRect, fallback) => {
+        if (liveEl && cardEl) {
+          try {
+            const r = liveEl.getBoundingClientRect();
+            const cw = cardRect.width || (isRatio4x3 ? 720 : 850);
+            const ch = cardRect.height || 520;
+            if (r.width > 2 && r.height > 2) {
+              const rx = Math.max(0, (r.left - cardRect.left) / cw);
+              const ry = Math.max(0, (r.top - cardRect.top) / ch);
+              const rw = Math.min(1 - rx, Math.max(0.03, r.width / cw));
+              const rh = Math.min(1 - ry, Math.max(0.03, r.height / ch));
+              return {
+                x: Math.round(rx * slideCxEmu),
+                y: Math.round(ry * slideCyEmu),
+                cx: Math.max(200000, Math.round(rw * slideCxEmu)),
+                cy: Math.max(180000, Math.round(rh * slideCyEmu))
+              };
+            }
+          } catch (_) {}
+        }
+        return fallback;
+      };
 
-      if (slideElements.length > 0) {
-        slideElements.forEach((el, idx) => {
-          const card = el.classList.contains('pptx-slide-card') ? el : (el.querySelector('.pptx-slide-card') || el);
-          const titleEl = card.querySelector('.pptx-slide-title') || card.querySelector('h1, h2, h3');
-          const title = titleEl ? titleEl.innerText.trim() : `Slide ${idx + 1}`;
-          
-          const bodyEl = card.querySelector('.pptx-slide-body') || card;
-          const bodyParas = [];
-          const textBlocks = Array.from(bodyEl.querySelectorAll('p, li, .slide-content-box, .slide-nested-card, h4, h5'));
-          if (textBlocks.length > 0) {
-            textBlocks.forEach(tb => {
-              if (tb !== titleEl && !tb.contains(titleEl) && !titleEl.contains(tb)) {
-                const txt = tb.innerText.trim();
-                if (txt) {
-                  const isBold = tb.tagName === 'STRONG' || tb.querySelector('strong') || tb.style?.fontWeight === 'bold';
-                  const color = toHexColor(tb.style?.color);
-                  bodyParas.push({ text: txt, isBold: !!isBold, color: color || '1E293B' });
-                }
+      const buildRunParasXml = (el, defaultSz = 1800, defaultColor = '1E293B', defaultAlign = 'l') => {
+        const alignMap = { center: 'ctr', right: 'r', justify: 'just', left: 'l' };
+        const blockNodes = Array.from(el.querySelectorAll(':scope > p, :scope > div, :scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > li, :scope > blockquote'));
+        const paras = blockNodes.length ? blockNodes : [el];
+        let out = '';
+
+        const extractRuns = (node, inherited = {}) => {
+          let runsXml = '';
+          for (const ch of node.childNodes) {
+            if (ch.nodeType === Node.TEXT_NODE) {
+              const txt = ch.textContent;
+              if (txt) {
+                const sz = inherited.sz || defaultSz;
+                const col = inherited.color || defaultColor;
+                const b = inherited.b ? 1 : 0;
+                const i = inherited.i ? 1 : 0;
+                const u = inherited.u ? ' u="sng"' : '';
+                const strike = inherited.strike ? ' strike="sngStrike"' : '';
+                const bl = inherited.baseline ? ` baseline="${inherited.baseline}"` : '';
+                const ff = inherited.fontFamily ? `<a:latin typeface="${xmlEsc(inherited.fontFamily)}"/>` : '';
+                const hl = inherited.bg ? `<a:highlight><a:srgbClr val="${inherited.bg}"/></a:highlight>` : '';
+                runsXml += `<a:r><a:rPr lang="en-US" sz="${sz}" b="${b}" i="${i}"${u}${strike}${bl}><a:solidFill><a:srgbClr val="${col}"/></a:solidFill>${hl}${ff}</a:rPr><a:t>${xmlEsc(txt)}</a:t></a:r>`;
               }
-            });
-          } else {
-            const rawText = bodyEl.innerText.replace(title, '').trim();
-            if (rawText) {
-              rawText.split('\n').map(l => l.trim()).filter(Boolean).forEach(line => {
-                bodyParas.push({ text: line, isBold: false, color: '1E293B' });
-              });
+            } else if (ch.nodeType === Node.ELEMENT_NODE) {
+              const tag = ch.tagName.toLowerCase();
+              if (tag === 'br') {
+                runsXml += '<a:br/>';
+                continue;
+              }
+              if (ch.matches && ch.matches('img, svg, canvas, table, .doc-shape-container, .doc-chart-container, .doc-custom-note, .onenote-sticky-note, .slide-quick-action-bar, .slide-speaker-notes')) {
+                continue;
+              }
+              const st = ch.style || {};
+              const nextState = {
+                b: inherited.b || tag === 'strong' || tag === 'b' || st.fontWeight === 'bold' || parseInt(st.fontWeight, 10) >= 600,
+                i: inherited.i || tag === 'em' || tag === 'i' || st.fontStyle === 'italic',
+                u: inherited.u || tag === 'u' || (st.textDecoration && st.textDecoration.includes('underline')),
+                strike: inherited.strike || tag === 's' || tag === 'strike' || tag === 'del' || (st.textDecoration && st.textDecoration.includes('line-through')),
+                baseline: (tag === 'sup' || st.verticalAlign === 'super') ? 30000 : ((tag === 'sub' || st.verticalAlign === 'sub') ? -25000 : inherited.baseline),
+                color: toHexColor(st.color || ch.getAttribute('color')) || inherited.color,
+                bg: toHexColor(st.backgroundColor || (tag === 'mark' ? '#fef08a' : '')) || inherited.bg,
+                sz: st.fontSize ? Math.max(800, Math.min(7200, Math.round(parseFloat(st.fontSize) * (/pt/i.test(st.fontSize) ? 100 : 75)))) : inherited.sz,
+                fontFamily: st.fontFamily ? st.fontFamily.replace(/['"]/g, '').split(',')[0].trim() : inherited.fontFamily
+              };
+              runsXml += extractRuns(ch, nextState);
+            }
+          }
+          return runsXml;
+        };
+
+        paras.forEach(pNode => {
+          const al = alignMap[pNode.style?.textAlign] || defaultAlign;
+          const baseSz = (/^h1$/i.test(pNode.tagName) ? 2800 : /^h2$/i.test(pNode.tagName) ? 2400 : defaultSz);
+          const baseColor = toHexColor(pNode.style?.color) || defaultColor;
+          const rXml = extractRuns(pNode, {
+            b: /^h[1-4]$/i.test(pNode.tagName),
+            color: baseColor,
+            sz: baseSz
+          });
+          if (rXml) out += `<a:p><a:pPr algn="${al}"/>${rXml}</a:p>`;
+        });
+
+        return out || '<a:p><a:endParaRPr lang="en-US" sz="1800"/></a:p>';
+      };
+
+      const liveSlideWrappers = Array.from(editor.querySelectorAll('.pptx-slide-wrapper, .pptx-slide-card')).filter((el, _, arr) => {
+        if (el.classList.contains('pptx-slide-wrapper')) return true;
+        return !arr.some(other => other !== el && other.contains(el));
+      });
+
+      const slidesBuildData = [];
+
+      if (liveSlideWrappers.length > 0) {
+        for (let idx = 0; idx < liveSlideWrappers.length; idx++) {
+          const wrap = liveSlideWrappers[idx];
+          const card = wrap.classList.contains('pptx-slide-card') ? wrap : (wrap.querySelector('.pptx-slide-card') || wrap);
+          const cardRect = card.getBoundingClientRect();
+          const slideRels = [];
+          let shapeId = 2;
+          let spTreeShapesXml = '';
+
+          // Slide background (solid color, gradient primary color, or data image)
+          const rawBg = card.style?.backgroundImage || card.style?.background || '';
+          const bgUrlMatch = rawBg.match(/url\(["']?(data:image\/[^"')]+)["']?\)/i);
+          let bgColorHex = toHexColor(card.style?.backgroundColor);
+          if (!bgColorHex && rawBg) {
+            const gradHex = rawBg.match(/#[0-9a-fA-F]{3,8}|rgb\([^)]+\)/);
+            if (gradHex) bgColorHex = toHexColor(gradHex[0]);
+          }
+          let bgXml = `<p:bg><p:bgPr><a:solidFill><a:srgbClr val="${bgColorHex || 'FFFFFF'}"/></a:solidFill></p:bgPr></p:bg>`;
+          if (bgUrlMatch) {
+            const mediaName = addPptMedia(bgUrlMatch[1]);
+            if (mediaName) {
+              const rId = `rIdMedia${slideRels.length + 2}`;
+              slideRels.push({ rId, type: 'image', target: `../media/${mediaName}` });
+              bgXml = `<p:bg><p:bgPr><a:blipFill><a:blip r:embed="${rId}"/><a:stretch><a:fillRect/></a:stretch></a:blipFill></p:bgPr></p:bg>`;
             }
           }
 
-          const bgColor = toHexColor(card.style?.backgroundColor) || 'FFFFFF';
-          slidesData.push({ title, bodyParas, bgColor });
-        });
-      } else {
-        const headings = Array.from(editor.querySelectorAll('h1, h2, h3'));
-        if (headings.length > 0) {
-          headings.forEach((h, hIdx) => {
-            const title = h.innerText.trim() || `Slide ${hIdx + 1}`;
-            const bodyParas = [];
-            let next = h.nextElementSibling;
-            while (next && !/^h[1-3]$/i.test(next.tagName)) {
-              const txt = next.innerText.trim();
-              if (txt) {
-                bodyParas.push({ text: txt, isBold: false, color: '1E293B' });
+          const handledEls = new Set();
+
+          // A. Images, animated GIFs & Chart canvases
+          const visualCharts = Array.from(card.querySelectorAll('.doc-chart-container'));
+          for (const chEl of visualCharts) {
+            handledEls.add(chEl);
+            const canvas = chEl.querySelector('canvas');
+            let chartDataUrl = '';
+            try { if (canvas && canvas.width > 0) chartDataUrl = canvas.toDataURL('image/png'); } catch (_) {}
+            if (chartDataUrl) {
+              const mediaName = addPptMedia(chartDataUrl);
+              if (mediaName) {
+                const rId = `rIdMedia${slideRels.length + 2}`;
+                slideRels.push({ rId, type: 'image', target: `../media/${mediaName}` });
+                const box = toSlideBoxEmu(chEl, card, cardRect, { x: 1000000, y: 1800000, cx: 4500000, cy: 3000000 });
+                spTreeShapesXml += `
+                  <p:pic>
+                    <p:nvPicPr><p:cNvPr id="${shapeId++}" name="Chart"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>
+                    <p:blipFill><a:blip r:embed="${rId}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>
+                    <p:spPr><a:xfrm><a:off x="${box.x}" y="${box.y}"/><a:ext cx="${box.cx}" cy="${box.cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>
+                  </p:pic>`;
               }
-              next = next.nextElementSibling;
             }
-            slidesData.push({ title, bodyParas, bgColor: 'FFFFFF' });
-          });
-        } else {
-          const text = editor.innerText.trim() || docTitle;
-          const chunks = text.split('\n\n').filter(Boolean);
-          if (!chunks.length) chunks.push(docTitle);
-          chunks.forEach((chunk, cIdx) => {
-            const lines = chunk.split('\n').filter(Boolean);
-            const title = lines[0] || `Slide ${cIdx + 1}`;
-            const bodyParas = lines.slice(1).map(l => ({ text: l, isBold: false, color: '1E293B' }));
-            slidesData.push({ title, bodyParas, bgColor: 'FFFFFF' });
-          });
+          }
+
+          const imgEls = Array.from(card.querySelectorAll('img')).filter(im => !visualCharts.some(c => c.contains(im)) && !im.closest('.slide-quick-action-bar'));
+          for (const im of imgEls) {
+            handledEls.add(im);
+            const mediaName = addPptMedia(im.getAttribute('src') || '');
+            if (!mediaName) continue;
+            const rId = `rIdMedia${slideRels.length + 2}`;
+            slideRels.push({ rId, type: 'image', target: `../media/${mediaName}` });
+            const box = toSlideBoxEmu(im, card, cardRect, { x: 1200000, y: 1800000, cx: 4200000, cy: 2800000 });
+            spTreeShapesXml += `
+              <p:pic>
+                <p:nvPicPr><p:cNvPr id="${shapeId++}" name="Image"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>
+                <p:blipFill><a:blip r:embed="${rId}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>
+                <p:spPr><a:xfrm><a:off x="${box.x}" y="${box.y}"/><a:ext cx="${box.cx}" cy="${box.cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>
+              </p:pic>`;
+          }
+
+          // B. SVG Shapes & custom lines
+          const shapeEls = Array.from(card.querySelectorAll('.doc-shape-container, .doc-custom-line'));
+          for (const shEl of shapeEls) {
+            if (shEl.classList.contains('doc-custom-note') || shEl.classList.contains('onenote-sticky-note')) continue;
+            handledEls.add(shEl);
+            const box = toSlideBoxEmu(shEl, card, cardRect, { x: 1500000, y: 2000000, cx: 1600000, cy: 1600000 });
+            const svg = shEl.querySelector('svg');
+            let placed = false;
+            if (svg) {
+              const pngB64 = await svgElementToPngBase64(svg, parseFloat(shEl.style?.width) || 120, parseFloat(shEl.style?.height) || 120);
+              if (pngB64) {
+                const mediaName = addPptMedia(`data:image/png;base64,${pngB64}`);
+                if (mediaName) {
+                  const rId = `rIdMedia${slideRels.length + 2}`;
+                  slideRels.push({ rId, type: 'image', target: `../media/${mediaName}` });
+                  spTreeShapesXml += `
+                    <p:pic>
+                      <p:nvPicPr><p:cNvPr id="${shapeId++}" name="Shape"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>
+                      <p:blipFill><a:blip r:embed="${rId}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>
+                      <p:spPr><a:xfrm><a:off x="${box.x}" y="${box.y}"/><a:ext cx="${box.cx}" cy="${box.cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>
+                    </p:pic>`;
+                  placed = true;
+                }
+              }
+            }
+            const shapeTxtEl = shEl.querySelector('.doc-shape-text-editor') || (!svg ? shEl : null);
+            const shapeTxt = shapeTxtEl ? shapeTxtEl.innerText?.trim() : '';
+            if (!placed || shapeTxt) {
+              const fillHex = placed ? null : (toHexColor(shEl.style?.backgroundColor) || 'EA580C');
+              const fillXml = fillHex ? `<a:solidFill><a:srgbClr val="${fillHex}"/></a:solidFill>` : '<a:noFill/>';
+              const txXml = shapeTxt ? buildRunParasXml(shapeTxtEl, 1600, '0F172A', 'ctr') : '<a:p><a:endParaRPr lang="en-US" sz="1600"/></a:p>';
+              spTreeShapesXml += `
+                <p:sp>
+                  <p:nvSpPr><p:cNvPr id="${shapeId++}" name="ShapeBox"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+                  <p:spPr><a:xfrm><a:off x="${box.x}" y="${box.y}"/><a:ext cx="${box.cx}" cy="${box.cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${fillXml}</p:spPr>
+                  <p:txBody><a:bodyPr anchor="ctr"/><a:lstStyle/>${txXml}</p:txBody>
+                </p:sp>`;
+            }
+          }
+
+          // C. Sticky Notes & Callouts
+          const noteEls = Array.from(card.querySelectorAll('.doc-custom-note, .doc-interactive-note, .onenote-sticky-note, .doc-callout'));
+          for (const nEl of noteEls) {
+            handledEls.add(nEl);
+            const box = toSlideBoxEmu(nEl, card, cardRect, { x: 2000000, y: 1800000, cx: 2800000, cy: 2000000 });
+            const nFill = toHexColor(nEl.style?.backgroundColor) || 'FEF9C3';
+            const nBrd = toHexColor(nEl.style?.borderColor) || 'EAB308';
+            const bodyClone = nEl.cloneNode(true);
+            bodyClone.querySelectorAll('.doc-note-close-btn, .excel-note-close-btn, .doc-note-tools, .doc-note-colors').forEach(x => x.remove());
+            const noteTx = buildRunParasXml(bodyClone, 1400, '1E293B', 'l');
+            spTreeShapesXml += `
+              <p:sp>
+                <p:nvSpPr><p:cNvPr id="${shapeId++}" name="StickyNote"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+                <p:spPr>
+                  <a:xfrm><a:off x="${box.x}" y="${box.y}"/><a:ext cx="${box.cx}" cy="${box.cy}"/></a:xfrm>
+                  <a:prstGeom prst="roundRect"><a:avLst/></a:prstGeom>
+                  <a:solidFill><a:srgbClr val="${nFill}"/></a:solidFill>
+                  <a:ln w="19050"><a:solidFill><a:srgbClr val="${nBrd}"/></a:solidFill></a:ln>
+                </p:spPr>
+                <p:txBody><a:bodyPr wrap="square"/><a:lstStyle/>${noteTx}</p:txBody>
+              </p:sp>`;
+          }
+
+          // D. Native OOXML Tables
+          const tblEls = Array.from(card.querySelectorAll('table')).filter(t => !visualCharts.some(c => c.contains(t)));
+          for (const tbl of tblEls) {
+            handledEls.add(tbl);
+            const box = toSlideBoxEmu(tbl, card, cardRect, { x: 838200, y: 1800000, cx: slideCxEmu - 1676400, cy: 2600000 });
+            const rows = Array.from(tbl.querySelectorAll('tr'));
+            if (!rows.length) continue;
+            const colCount = Math.max(1, ...rows.map(r => r.querySelectorAll('th, td').length));
+            const colW = Math.round(box.cx / colCount);
+            const rowH = Math.max(300000, Math.round(box.cy / rows.length));
+            let gridColsXml = '';
+            for (let c = 0; c < colCount; c++) gridColsXml += `<a:gridCol w="${colW}"/>`;
+            let trXml = '';
+            rows.forEach(r => {
+              trXml += `<a:tr h="${rowH}">`;
+              const cells = Array.from(r.querySelectorAll('th, td'));
+              for (let c = 0; c < colCount; c++) {
+                const cell = cells[c];
+                const cellFill = cell ? (toHexColor(cell.style?.backgroundColor) || (cell.tagName === 'TH' ? 'F1F5F9' : 'FFFFFF')) : 'FFFFFF';
+                const cellColor = cell ? (toHexColor(cell.style?.color) || '1E293B') : '1E293B';
+                const cellParas = cell ? buildRunParasXml(cell, 1400, cellColor, 'l') : '<a:p><a:endParaRPr lang="en-US" sz="1400"/></a:p>';
+                trXml += `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>${cellParas}</a:txBody><a:tcPr><a:lnL w="12700"><a:solidFill><a:srgbClr val="CBD5E1"/></a:solidFill></a:lnL><a:lnR w="12700"><a:solidFill><a:srgbClr val="CBD5E1"/></a:solidFill></a:lnR><a:lnT w="12700"><a:solidFill><a:srgbClr val="CBD5E1"/></a:solidFill></a:lnT><a:lnB w="12700"><a:solidFill><a:srgbClr val="CBD5E1"/></a:solidFill></a:lnB><a:solidFill><a:srgbClr val="${cellFill}"/></a:solidFill></a:tcPr></a:tc>`;
+              }
+              trXml += '</a:tr>';
+            });
+            spTreeShapesXml += `
+              <p:graphicFrame>
+                <p:nvGraphicFramePr><p:cNvPr id="${shapeId++}" name="Table"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>
+                <p:xfrm><a:off x="${box.x}" y="${box.y}"/><a:ext cx="${box.cx}" cy="${box.cy}"/></p:xfrm>
+                <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid>${gridColsXml}</a:tblGrid>${trXml}</a:tbl></a:graphicData></a:graphic>
+              </p:graphicFrame>`;
+          }
+
+          // E. Text containers, cards, free text boxes & flow text
+          const textContainers = Array.from(card.querySelectorAll('.pptx-slide-title, .ppt-free-text, .ppt-flow-line, .slide-title-box, .slide-content-box, .slide-freeform-rect, .slide-nested-card, :scope > p, :scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > ul, :scope > ol, :scope > div:not(.pptx-slide-header):not(.pptx-slide-body), .pptx-slide-body'));
+          const emittedContainers = [];
+          for (const tc of textContainers) {
+            if (tc.closest('.slide-quick-action-bar, .slide-speaker-notes, .doc-custom-note, .onenote-sticky-note, .doc-shape-container, .doc-chart-container, table')) continue;
+            if (emittedContainers.some(p => p.contains(tc) || tc.contains(p))) continue;
+            if (tc.classList.contains('slide-placeholder-text')) continue;
+            const txtCheck = (tc.innerText || '').trim();
+            if (!txtCheck) continue;
+            emittedContainers.push(tc);
+
+            const isTitle = tc.classList.contains('pptx-slide-title') || tc.classList.contains('slide-title-box') || /^h[12]$/i.test(tc.tagName);
+            const fallbackBox = isTitle
+              ? { x: 838200, y: 457200, cx: slideCxEmu - 1676400, cy: 1000000 }
+              : { x: 838200, y: 1650000, cx: slideCxEmu - 1676400, cy: 4200000 };
+            const box = toSlideBoxEmu(tc, card, cardRect, fallbackBox);
+            const boxFill = toHexColor(tc.style?.backgroundColor);
+            const boxBrd = toHexColor(tc.style?.borderColor);
+            const fillXml = boxFill ? `<a:solidFill><a:srgbClr val="${boxFill}"/></a:solidFill>` : '';
+            const lnXml = boxBrd ? `<a:ln w="12700"><a:solidFill><a:srgbClr val="${boxBrd}"/></a:solidFill></a:ln>` : '';
+            const txXml = buildRunParasXml(tc, isTitle ? 2800 : 1800, toHexColor(tc.style?.color) || '0F172A', 'l');
+            spTreeShapesXml += `
+              <p:sp>
+                <p:nvSpPr><p:cNvPr id="${shapeId++}" name="TextBox"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
+                <p:spPr><a:xfrm><a:off x="${box.x}" y="${box.y}"/><a:ext cx="${box.cx}" cy="${box.cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${fillXml}${lnXml}</p:spPr>
+                <p:txBody><a:bodyPr wrap="square"/><a:lstStyle/>${txXml}</p:txBody>
+              </p:sp>`;
+          }
+
+          // Transition & speaker notes
+          const trName = wrap.dataset?.transition || 'none';
+          const transitionXml = (trName && trName !== 'none') ? '<p:transition><p:fade/></p:transition>' : '';
+          const notesEl = wrap.querySelector('.slide-speaker-notes');
+          const notesText = notesEl ? (notesEl.innerText || notesEl.value || '').trim() : '';
+
+          slidesBuildData.push({ bgXml, spTreeShapesXml, transitionXml, slideRels, notesText });
         }
+      } else {
+        const text = editor.innerText.trim() || docTitle;
+        const chunks = text.split('\n\n').filter(Boolean);
+        if (!chunks.length) chunks.push(docTitle);
+        chunks.forEach((chunk, cIdx) => {
+          const lines = chunk.split('\n').filter(Boolean);
+          const title = lines[0] || `Slide ${cIdx + 1}`;
+          const bodyText = lines.slice(1).join('\n');
+          const spTreeShapesXml = `
+            <p:sp>
+              <p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
+              <p:spPr><a:xfrm><a:off x="838200" y="508000"/><a:ext cx="${slideCxEmu - 1676400}" cy="1143000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>
+              <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="3200" b="1"><a:solidFill><a:srgbClr val="0F172A"/></a:solidFill></a:rPr><a:t>${xmlEsc(title)}</a:t></a:r></a:p></p:txBody>
+            </p:sp>
+            ${bodyText ? `<p:sp><p:nvSpPr><p:cNvPr id="3" name="Content"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="838200" y="1800000"/><a:ext cx="${slideCxEmu - 1676400}" cy="4400000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="1800"><a:solidFill><a:srgbClr val="1E293B"/></a:solidFill></a:rPr><a:t>${xmlEsc(bodyText)}</a:t></a:r></a:p></p:txBody></p:sp>` : ''}`;
+          slidesBuildData.push({
+            bgXml: '<p:bg><p:bgPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill></p:bgPr></p:bg>',
+            spTreeShapesXml,
+            transitionXml: '',
+            slideRels: [],
+            notesText: ''
+          });
+        });
       }
 
-      if (!slidesData.length) {
-        slidesData.push({ title: docTitle, bodyParas: [{ text: 'Document presentation export.', isBold: false, color: '1E293B' }], bgColor: 'FFFFFF' });
+      if (!slidesBuildData.length) {
+        slidesBuildData.push({
+          bgXml: '<p:bg><p:bgPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill></p:bgPr></p:bg>',
+          spTreeShapesXml: '',
+          transitionXml: '',
+          slideRels: [],
+          notesText: ''
+        });
       }
+
+      pptMediaList.forEach(m => {
+        zip.file(`ppt/media/${m.fileName}`, m.base64Data, { base64: true });
+      });
 
       let ct = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
+  <Default Extension="html" ContentType="text/html"/>
+  <Default Extension="json" ContentType="application/json"/>
+  <Default Extension="png" ContentType="image/png"/>
+  <Default Extension="jpg" ContentType="image/jpeg"/>
+  <Default Extension="jpeg" ContentType="image/jpeg"/>
+  <Default Extension="gif" ContentType="image/gif"/>
+  <Default Extension="webp" ContentType="image/webp"/>
+  <Default Extension="svg" ContentType="image/svg+xml"/>
   <Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>
   <Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>
   <Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>`;
-      slidesData.forEach((_, idx) => {
+      slidesBuildData.forEach((sd, idx) => {
         ct += `\n  <Override PartName="/ppt/slides/slide${idx + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>`;
+        if (sd.notesText) {
+          ct += `\n  <Override PartName="/ppt/notesSlides/notesSlide${idx + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"/>`;
+        }
       });
       ct += '\n</Types>';
       zip.file('[Content_Types].xml', ct);
@@ -1728,22 +2806,16 @@ ${cleanHtml}
 </Relationships>`);
 
       let sldIdLst = '';
-      slidesData.forEach((_, idx) => {
+      slidesBuildData.forEach((_, idx) => {
         sldIdLst += `<p:sldId id="${256 + idx}" r:id="rId${idx + 2}"/>`;
       });
-      const isRatio4x3 = document.body.classList.contains('ppt-standard-4-3') ||
-        !!editor.querySelector('[data-slide-ratio="4:3"]');
       const sldSzTag = isRatio4x3
         ? '<p:sldSz cx="9144000" cy="6858000" type="screen4x3"/>'
         : '<p:sldSz cx="12192000" cy="6858000" type="screen16x9"/>';
       zip.file('ppt/presentation.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
-  <p:sldMasterIdLst>
-    <p:sldMasterId id="2147483648" r:id="rId1"/>
-  </p:sldMasterIdLst>
-  <p:sldIdLst>
-    ${sldIdLst}
-  </p:sldIdLst>
+  <p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>
+  <p:sldIdLst>${sldIdLst}</p:sldIdLst>
   ${sldSzTag}
   <p:notesSz cx="6858000" cy="9144000"/>
 </p:presentation>`);
@@ -1751,7 +2823,7 @@ ${cleanHtml}
       let presRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>`;
-      slidesData.forEach((_, idx) => {
+      slidesBuildData.forEach((_, idx) => {
         presRels += `\n  <Relationship Id="rId${idx + 2}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide${idx + 1}.xml"/>`;
       });
       presRels += '\n</Relationships>';
@@ -1759,114 +2831,54 @@ ${cleanHtml}
 
       zip.file('ppt/slideMasters/slideMaster1.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <p:sldMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
-  <p:cSld>
-    <p:spTree>
-      <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:grpSpPr/></p:nvGrpSpPr>
-      <p:grpSpPr/>
-    </p:spTree>
-  </p:cSld>
-  <p:sldLayoutIdLst>
-    <p:sldLayoutId id="2147483649" r:id="rId1"/>
-  </p:sldLayoutIdLst>
+  <p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:grpSpPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld>
+  <p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst>
 </p:sldMaster>`);
-
       zip.file('ppt/slideMasters/_rels/slideMaster1.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
 </Relationships>`);
-
       zip.file('ppt/slideLayouts/slideLayout1.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <p:sldLayout xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" type="blank">
-  <p:cSld>
-    <p:spTree>
-      <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:grpSpPr/></p:nvGrpSpPr>
-      <p:grpSpPr/>
-    </p:spTree>
-  </p:cSld>
+  <p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:grpSpPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld>
 </p:sldLayout>`);
-
       zip.file('ppt/slideLayouts/_rels/slideLayout1.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/>
 </Relationships>`);
 
-      slidesData.forEach((slide, idx) => {
+      slidesBuildData.forEach((sd, idx) => {
         const slideNum = idx + 1;
-        let bodyParasXml = '';
-        if (slide.bodyParas.length > 0) {
-          slide.bodyParas.forEach(p => {
-            bodyParasXml += `
-              <a:p>
-                <a:pPr algn="l"><a:buChar char="•"/></a:pPr>
-                <a:r>
-                  <a:rPr lang="en-US" sz="1800" b="${p.isBold ? 1 : 0}">
-                    <a:solidFill><a:srgbClr val="${p.color}"/></a:solidFill>
-                  </a:rPr>
-                  <a:t>${xmlEsc(p.text)}</a:t>
-                </a:r>
-              </a:p>`;
-          });
-        } else {
-          bodyParasXml = '<a:p><a:endParaRPr lang="en-US" sz="1800"/></a:p>';
-        }
-
         const slideXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
   <p:cSld>
-    <p:bg>
-      <p:bgPr>
-        <a:solidFill><a:srgbClr val="${slide.bgColor}"/></a:solidFill>
-      </p:bgPr>
-    </p:bg>
+    ${sd.bgXml}
     <p:spTree>
       <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:grpSpPr/></p:nvGrpSpPr>
       <p:grpSpPr/>
-      <p:sp>
-        <p:nvSpPr>
-          <p:cNvPr id="2" name="Title Box"/>
-          <p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr>
-          <p:nvPr><p:ph type="title"/></p:nvPr>
-        </p:nvSpPr>
-        <p:spPr>
-          <a:xfrm><a:off x="838200" y="508000"/><a:ext cx="10515600" cy="1143000"/></a:xfrm>
-        </p:spPr>
-        <p:txBody>
-          <a:bodyPr/>
-          <a:lstStyle/>
-          <a:p>
-            <a:r>
-              <a:rPr lang="en-US" sz="3200" b="1">
-                <a:solidFill><a:srgbClr val="0F172A"/></a:solidFill>
-              </a:rPr>
-              <a:t>${xmlEsc(slide.title)}</a:t>
-            </a:r>
-          </a:p>
-        </p:txBody>
-      </p:sp>
-      <p:sp>
-        <p:nvSpPr>
-          <p:cNvPr id="3" name="Content Box"/>
-          <p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr>
-          <p:nvPr><p:ph type="body" idx="1"/></p:nvPr>
-        </p:nvSpPr>
-        <p:spPr>
-          <a:xfrm><a:off x="838200" y="1800000"/><a:ext cx="10515600" cy="4500000"/></a:xfrm>
-        </p:spPr>
-        <p:txBody>
-          <a:bodyPr/>
-          <a:lstStyle/>
-          ${bodyParasXml}
-        </p:txBody>
-      </p:sp>
+      ${sd.spTreeShapesXml}
     </p:spTree>
   </p:cSld>
+  ${sd.transitionXml}
 </p:sld>`;
         zip.file(`ppt/slides/slide${slideNum}.xml`, slideXml);
 
-        zip.file(`ppt/slides/_rels/slide${slideNum}.xml.rels`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        let slideRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
-</Relationships>`);
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>`;
+        sd.slideRels.forEach(sr => {
+          slideRelsXml += `\n  <Relationship Id="${sr.rId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="${sr.target}"/>`;
+        });
+        if (sd.notesText) {
+          const notesRelId = `rIdMedia${sd.slideRels.length + 2}`;
+          slideRelsXml += `\n  <Relationship Id="${notesRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide${slideNum}.xml"/>`;
+          zip.file(`ppt/notesSlides/notesSlide${slideNum}.xml`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:notes xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+  <p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:grpSpPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Notes"/><p:cNvSpPr/><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>${xmlEsc(sd.notesText)}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld>
+</p:notes>`);
+        }
+        slideRelsXml += '\n</Relationships>';
+        zip.file(`ppt/slides/_rels/slide${slideNum}.xml.rels`, slideRelsXml);
       });
 
       const blob = await zip.generateAsync({
@@ -1877,6 +2889,9 @@ ${cleanHtml}
       downloadBlob(blob, docTitle + '.pptx');
       window.DocFlow.setModified(false);
       window.DocFlow.UI.Tabs.save();
+      if (window.DocFlow && window.DocFlow.Recent) {
+        window.DocFlow.Recent.updateContent(docTitle + '.pptx', losslessPptHtml, blob.size);
+      }
       showToast('Saved as PowerPoint (.pptx)', 'success');
     } catch (err) {
       console.error('Save as PPTX error:', err);
@@ -1949,7 +2964,8 @@ ${cleanHtml}
         showToast('Open a document first to print', 'info');
         return;
       }
-      window.print();
+      if (window.DocFlow.triggerPrint) window.DocFlow.triggerPrint();
+      else window.print();
     });
 
     // Global Document Drag & Drop

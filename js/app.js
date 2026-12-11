@@ -556,7 +556,7 @@
       } else if (typeof settings.margin === 'object') {
         const { top = 72, bottom = 72, left = 72, right = 72 } = settings.margin;
         const padStr = `${top}px ${right}px ${bottom}px ${left}px`;
-        page.style.setProperty('padding', padStr, 'important');
+        page.style.padding = padStr;
         page.style.setProperty('--editor-page-padding', padStr);
         document.documentElement.style.setProperty('--editor-page-padding', padStr);
         if (document.body.classList.contains('docx-mode') && window.DocEditor?.setMarginsPx) {
@@ -609,6 +609,7 @@
     } else if (wpApp && document.body.classList.contains('docx-mode')) {
       wpApp.style.removeProperty('--docx-page-bg');
     }
+    window.DocFlow?.syncPrintPageStyle?.();
 
     // 4. Spacing (Paragraph Spacing)
     if (settings.spacing) {
@@ -628,7 +629,7 @@
       const padMapDesktop = { compact: '36px 36px', normal: '72px 72px', spacious: '96px 96px', edge: '12px 16px' };
       const padMapMobile = { compact: '14px 10px', normal: '24px 16px', spacious: '32px 24px', edge: '6px 6px' };
       const padStr = (isMobile ? padMapMobile[settings.padding] : padMapDesktop[settings.padding]) || settings.padding;
-      page.style.setProperty('padding', padStr, 'important');
+      page.style.padding = padStr;
       page.style.setProperty('--editor-page-padding', padStr);
       document.documentElement.style.setProperty('--editor-page-padding', padStr);
       if (document.body.classList.contains('docx-mode') && window.DocEditor?.setMarginsPx) {
@@ -1884,6 +1885,10 @@
       openModal('#pptxPrintModal');
       return;
     }
+    if (document.body.classList.contains('docx-mode') && window.DocEditor?.paginateNow) {
+      window.DocEditor.paginateNow();
+    }
+    setupDynamicDocPrintStyle();
     window.print();
   }
 
@@ -2092,10 +2097,50 @@
     doPptxPrint(scope);
   });
 
-  // Multi-Page Print Watermark Replicator & Excel Full Content Scaling
+  function setupDynamicDocPrintStyle() {
+    document.getElementById('dfDocPrintPageStyle')?.remove();
+    if (document.body.classList.contains('print-pptx-mode') || document.body.classList.contains('print-excel-mode')) {
+      return;
+    }
+    const style = document.createElement('style');
+    style.id = 'dfDocPrintPageStyle';
+    if (document.body.classList.contains('docx-mode')) {
+      const cfg = window.DocEditor?.getSettings?.()?.config || { pageW: 210, pageH: 297, fullSize: false };
+      const w = Math.max(80, Number(cfg.pageW) || 210);
+      const h = Math.max(80, Number(cfg.pageH) || 297);
+      if (cfg.fullSize) {
+        style.textContent = `@media print { @page { size: ${w}mm ${h}mm; margin: 14mm 15mm; } }`;
+      } else {
+        style.textContent = `@media print { @page { size: ${w}mm ${h}mm; margin: 0; } }`;
+      }
+    } else if (!isExcelExtensionDoc() && !isPptxDocument() && !isPdfExtensionDoc()) {
+      const ed = $('#editor');
+      const isLand = !!(ed && (ed.classList.contains('orientation-landscape') || ed.classList.contains('landscape-page')));
+      const activeSize = document.querySelector('#pageSizePopover .margin-opt-item.active')?.dataset?.size || 'a4';
+      const sizeMap = { letter: 'letter', legal: 'legal', a4: 'A4', a3: 'A3', a5: 'A5', b5: 'B5', executive: '7.25in 10.5in' };
+      const sz = sizeMap[activeSize] || 'A4';
+      const bgStyle = (ed && ed.style.backgroundColor && ed.style.backgroundColor !== 'transparent')
+        ? `#editor.editor-page { background-color: ${ed.style.backgroundColor} !important; }`
+        : '';
+      const resetStyle = `#editor.editor-page, #editor.editor-page:focus { padding: 0 !important; box-shadow: none !important; border: none !important; outline: 0 none transparent !important; outline-width: 0 !important; }`;
+      style.textContent = `@media print { @page { size: ${sz} ${isLand ? 'landscape' : 'portrait'}; margin: 14mm 15mm; } ${resetStyle} ${bgStyle} }`;
+    }
+    if (style.textContent) document.head.appendChild(style);
+  }
+
+  // Multi-Page Print Watermark Replicator & Dynamic Page Geometry
   window.addEventListener('beforeprint', () => {
     window.DocFlow.ImageManager?.deselectImage?.();
     window.DocFlow.ImageManager?.deselectLine?.();
+    if (document.body.classList.contains('docx-mode') && window.DocEditor?.paginateNow) {
+      window.DocEditor.paginateNow();
+    }
+    const ed = $('#editor');
+    if (ed && !isExcelExtensionDoc() && !isPptxDocument() && !isPdfExtensionDoc()) {
+      ed.dataset.dfPrePrintPadding = ed.style.padding || '';
+      ed.style.removeProperty('padding');
+    }
+    setupDynamicDocPrintStyle();
     const existing = document.getElementById('dfPrintFixedWatermark');
     if (existing) existing.remove();
     if (window.DocFlow.activeWatermark && window.DocFlow.activeWatermark.text && window.DocFlow.activeWatermark.text !== 'none') {
@@ -2110,10 +2155,16 @@
   window.addEventListener('afterprint', () => {
     const wm = document.getElementById('dfPrintFixedWatermark');
     if (wm) wm.remove();
+    const ed = $('#editor');
+    if (ed && 'dfPrePrintPadding' in ed.dataset) {
+      if (ed.dataset.dfPrePrintPadding) ed.style.padding = ed.dataset.dfPrePrintPadding;
+      delete ed.dataset.dfPrePrintPadding;
+    }
     document.body.classList.remove('print-excel-mode', 'print-excel-landscape', 'print-pptx-mode', 'print-pptx-current', 'print-pptx-all');
     document.getElementById('dfExcelPrintPageStyle')?.remove();
     document.getElementById('dfExcelPrintArea')?.remove();
     document.getElementById('dfPptxPrintPageStyle')?.remove();
+    document.getElementById('dfDocPrintPageStyle')?.remove();
   });
 
   // Ribbon Tab Switching & Control Coordination
@@ -8301,7 +8352,7 @@
       const page = $('.editor-page');
       if (page) {
         const padStr = `${top}px ${right}px ${bottom}px ${left}px`;
-        page.style.setProperty('padding', padStr, 'important');
+        page.style.padding = padStr;
         page.style.setProperty('--editor-page-padding', padStr);
         document.documentElement.style.setProperty('--editor-page-padding', padStr);
       }
@@ -8359,7 +8410,7 @@
           break;
       }
       if (page) {
-        page.style.setProperty('padding', padStr, 'important');
+        page.style.padding = padStr;
         page.style.setProperty('--editor-page-padding', padStr);
       }
       document.documentElement.style.setProperty('--editor-page-padding', padStr);
@@ -8888,7 +8939,7 @@
           const padMapDesktop = { compact: '36px 36px', normal: '72px 72px', spacious: '96px 96px', edge: '12px 16px' };
           const padMapMobile = { compact: '14px 10px', normal: '24px 16px', spacious: '32px 24px', edge: '6px 6px' };
           const padStr = (isMobile ? padMapMobile[pad] : padMapDesktop[pad]) || (isMobile ? '24px 16px' : '72px 72px');
-          page.style.setProperty('padding', padStr, 'important');
+          page.style.padding = padStr;
           page.style.setProperty('--editor-page-padding', padStr);
           document.documentElement.style.setProperty('--editor-page-padding', padStr);
           if (document.body.classList.contains('docx-mode') && window.DocEditor?.setMarginsPx) {
@@ -14269,6 +14320,8 @@
   window.DocFlow.handleExcelTableAction = handleExcelTableAction;
   window.DocFlow.applyExcelFormula = applyExcelFormula;
   window.DocFlow.switchRibbonTab = switchRibbonTab;
+  window.DocFlow.triggerPrint = triggerPrint;
+  window.DocFlow.syncPrintPageStyle = setupDynamicDocPrintStyle;
   window.DocFlow.initApp = initApp;
 
   // Run when DOM is ready

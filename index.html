@@ -185,6 +185,7 @@
      uniform paragraph margins keep the pagination measurements exact,
      which is what makes "previous page full → create next page" work. */
   #wordpageApp .doc-flow {
+    position: relative;
     min-height: 100%;
     outline: none;
     font-family: Calibri, Arial, sans-serif;
@@ -195,6 +196,12 @@
     overflow-wrap: break-word;
     hyphens: auto;
   }
+  #wordpageApp .doc-flow sub { vertical-align: sub; font-size: 0.78em; line-height: 0; }
+  #wordpageApp .doc-flow sup { vertical-align: super; font-size: 0.78em; line-height: 0; }
+  #wordpageApp .doc-flow s,
+  #wordpageApp .doc-flow strike,
+  #wordpageApp .doc-flow del { text-decoration: line-through; }
+  #wordpageApp .doc-flow u { text-decoration: underline; }
   #wordpageApp .doc-flow:focus { outline: none; }
 
   #wordpageApp .doc-flow p {
@@ -277,13 +284,13 @@
   #wordpageApp .workspace::-webkit-scrollbar-thumb { background: #999; border-radius: 6px; border: 2px solid #ddd; }
   #wordpageApp .workspace::-webkit-scrollbar-thumb:hover { background: #777; }
 
-  @media (min-width: 769px) and (max-width: 840px) {
+  @media screen and (min-width: 769px) and (max-width: 840px) {
     #wordpageApp .workspace { overflow-x: auto; }
     #wordpageApp .workspace-inner { align-items: flex-start; padding: 14px 12px 30px; }
   }
 
   /* Mobile Word Editor View — matches real A4 38-39 line capacity and scales with chosen Paper Size */
-  @media (max-width: 768px) {
+  @media screen and (max-width: 768px) {
     #wordpageApp {
       --page-padding: 14px;
       --header-h: 26px;
@@ -325,10 +332,38 @@
     #wordpageApp .doc-flow h3 { font-size: 12pt; margin: 4pt 0 2pt; }
   }
 
-  /* Print */
+  /* Print — full multi-page DOCX output matching exact paper layout & preserving all elements */
   @media print {
+    html:has(body.docx-mode),
+    body.docx-mode {
+      position: static !important;
+      inset: auto !important;
+      display: block !important;
+      width: auto !important;
+      height: auto !important;
+      min-height: 0 !important;
+      max-height: none !important;
+      overflow: visible !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      background: #fff !important;
+    }
+    body.docx-mode .main-content,
+    body.docx-mode #mainContent {
+      position: static !important;
+      display: block !important;
+      width: auto !important;
+      height: auto !important;
+      min-height: 0 !important;
+      max-height: none !important;
+      overflow: visible !important;
+      margin: 0 !important;
+      padding: 0 !important;
+    }
     body.docx-mode .topbar,
     body.docx-mode .ribbon-container,
+    body.docx-mode .mobile-ribbon-bar,
+    body.docx-mode .floating-add-menu,
     body.docx-mode .tab-bar,
     body.docx-mode .find-bar,
     body.docx-mode .outline-panel,
@@ -337,12 +372,99 @@
     body.docx-mode #pdfWrap,
     body.docx-mode #emptyState,
     body.docx-mode footer#statusbar { display: none !important; }
-    body.docx-mode #wordpageApp { position: static !important; display: block !important; height: auto !important; overflow: visible !important; }
-    body.docx-mode #wordpageApp .workspace { overflow: visible !important; background: #fff !important; }
-    body.docx-mode #wordpageApp .workspace-inner { padding: 0 !important; gap: 0 !important; }
-    body.docx-mode #wordpageApp .page { box-shadow: none !important; border: none !important; page-break-after: always; break-after: page; }
-    body.docx-mode #wordpageApp .doc-page-break { display: none !important; }
-    body.docx-mode #wordpageApp .page:last-child { page-break-after: auto; }
+    body.docx-mode #wordpageApp {
+      position: static !important;
+      inset: auto !important;
+      display: block !important;
+      width: auto !important;
+      height: auto !important;
+      min-height: 0 !important;
+      max-height: none !important;
+      overflow: visible !important;
+      background: #fff !important;
+    }
+    body.docx-mode #wordpageApp .workspace {
+      position: static !important;
+      display: block !important;
+      width: auto !important;
+      height: auto !important;
+      min-height: 0 !important;
+      max-height: none !important;
+      overflow: visible !important;
+      background: #fff !important;
+    }
+    body.docx-mode #wordpageApp .workspace-inner {
+      display: block !important;
+      padding: 0 !important;
+      margin: 0 !important;
+      gap: 0 !important;
+      transform: none !important;
+    }
+    body.docx-mode #wordpageApp .page {
+      position: relative !important;
+      display: block !important;
+      box-sizing: border-box !important;
+      width: var(--page-w) !important;
+      height: calc(var(--page-h) - 1mm) !important;
+      margin: 0 auto !important;
+      box-shadow: none !important;
+      border: none !important;
+      outline: none !important;
+      background: var(--docx-page-bg, #fff) !important;
+      overflow: hidden !important;
+      page-break-inside: avoid !important;
+      break-inside: avoid !important;
+      page-break-after: always !important;
+      break-after: page !important;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    body.docx-mode #wordpageApp .page-body {
+      border: none !important;
+      outline: none !important;
+      box-shadow: none !important;
+    }
+    body.docx-mode #wordpageApp .doc-flow,
+    body.docx-mode #wordpageApp .doc-flow:focus {
+      border: none !important;
+      outline: none !important;
+      box-shadow: none !important;
+      orphans: 1 !important;
+      widows: 1 !important;
+    }
+    body.docx-mode #wordpageApp .doc-flow[data-empty="true"]::before { display: none !important; }
+    body.docx-mode #wordpageApp.docx-full-size .page {
+      width: 100% !important;
+      height: auto !important;
+      min-height: 0 !important;
+      overflow: visible !important;
+      page-break-after: auto !important;
+      break-after: auto !important;
+    }
+    body.docx-mode #wordpageApp.docx-full-size .page-body {
+      position: relative !important;
+      top: auto !important;
+      bottom: auto !important;
+      left: auto !important;
+      right: auto !important;
+      padding: 0 !important;
+      min-height: 0 !important;
+      height: auto !important;
+      overflow: visible !important;
+    }
+    body.docx-mode #wordpageApp .doc-page-break,
+    body.docx-mode #wordpageApp .doc-page-break-line { display: none !important; }
+    body.docx-mode #wordpageApp .page:last-of-type,
+    body.docx-mode #wordpageApp .page:last-child {
+      page-break-after: auto !important;
+      break-after: auto !important;
+    }
+    body.docx-mode #wordpageApp .hf-area {
+      border: none !important;
+      outline: none !important;
+      box-shadow: none !important;
+    }
+    body.docx-mode #wordpageApp .hf-area.empty-hf::before { display: none !important; }
   }
   </style>
 </head>
@@ -6673,7 +6795,14 @@
       const wStart = selStartRef? { el: selStartRef.el,offset: selStartRef.offset }: null;
       const wEnd   = selEndRef  ? { el: selEndRef.el,  offset: selEndRef.offset }  : null;
 
-      // Safety: wrap stray text nodes directly inside a flow, hoist nested .doc-page-break, and flatten nested <p>
+      // Safety: wrap stray text nodes directly inside a flow, hoist nested .doc-page-break, flatten nested <p> & pasted block-wrapper <div>s
+      const isWidgetNode = (el) => el && el.classList && (
+        el.classList.contains('doc-page-break') || el.classList.contains('doc-shape-container') ||
+        el.classList.contains('doc-chart-container') || el.classList.contains('doc-custom-note') ||
+        el.classList.contains('doc-interactive-note') || el.classList.contains('onenote-sticky-note') ||
+        el.classList.contains('doc-custom-line') || el.classList.contains('doc-column-grid') ||
+        el.classList.contains('doc-callout')
+      );
       pageEls.forEach(pg=>{
         const flow = pg.querySelector('.doc-flow');
         Array.from(flow.querySelectorAll('p p')).forEach(innerP=>{
@@ -6681,6 +6810,13 @@
           if (outer && outer.parentNode === flow){
             outer.parentNode.insertBefore(innerP, outer.nextSibling);
             if (!outer.textContent.replace(/[\u200B\s]/g,'') && !outer.querySelector('img, svg, table, br')) outer.remove();
+          }
+        });
+        Array.from(flow.children).forEach(ch=>{
+          if (ch.tagName === 'DIV' && !isWidgetNode(ch) && !ch.getAttribute('style') &&
+              Array.from(ch.children).some(k => /^(P|H[1-6]|UL|OL|TABLE|BLOCKQUOTE|DIV)$/i.test(k.tagName))){
+            while (ch.firstChild) flow.insertBefore(ch.firstChild, ch);
+            ch.remove();
           }
         });
         Array.from(flow.querySelectorAll('.doc-page-break')).forEach(brk=>{
@@ -6703,24 +6839,53 @@
         });
       });
 
-      // Collect ALL blocks from ALL pages, then detach them
+      // Pre-measure ALL connected blocks in ONE batched layout read before detaching any DOM nodes (eliminates O(N^2) reflow freeze)
       const allBlocks = collectAllBlocks();
-      allBlocks.forEach(b => { if (b.parentNode) b.parentNode.removeChild(b); });
+      const preMeasuredH = new WeakMap();
+      let seenPageBreak = false;
+      for (let i = 0; i < allBlocks.length; i++){
+        const b = allBlocks[i];
+        if (b.dataset && b.dataset.pageStart) {
+          const isNonEmpty = b.textContent.replace(/[\u200B\s]/g,'') !== '' || !!b.querySelector('img, svg, table');
+          if (isNonEmpty && !seenPageBreak) {
+            delete b.dataset.pageStart;
+          }
+        }
+        seenPageBreak = !!(b.classList && b.classList.contains('doc-page-break'));
+        if (!force && !CONFIG.fullSize){
+          const r = b.getBoundingClientRect();
+          if (r.height > 0){
+            const cs = getComputedStyle(b);
+            preMeasuredH.set(b, r.height + (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0));
+          }
+        }
+      }
+
+      const fragParent = document.createDocumentFragment();
+      allBlocks.forEach(b => fragParent.appendChild(b));
 
       let blockIdx = 0;
       let currentPageIdx = 0;
       let usedH = 0;
       let currentPageFlow = pageEls[0].querySelector('.doc-flow');
+      let currentFrag = document.createDocumentFragment();
+      const flushPageFrag = () => {
+        if (currentFrag.childNodes.length > 0){
+          currentPageFlow.appendChild(currentFrag);
+          currentFrag = document.createDocumentFragment();
+        }
+      };
 
       while (blockIdx < allBlocks.length){
         const block = allBlocks[blockIdx];
         if (CONFIG.fullSize){
-          currentPageFlow.appendChild(block);
+          currentFrag.appendChild(block);
           blockIdx++;
           continue;
         }
         if (block.classList && block.classList.contains('doc-page-break')){
-          currentPageFlow.appendChild(block);
+          currentFrag.appendChild(block);
+          flushPageFrag();
           currentPageIdx++;
           ensurePage(currentPageIdx);
           currentPageFlow = pageEls[currentPageIdx].querySelector('.doc-flow');
@@ -6730,14 +6895,20 @@
         }
         const minPage = block.dataset && block.dataset.pageStart ? (parseInt(block.dataset.pageStart, 10) || 0) : 0;
         if (minPage > currentPageIdx){
+          flushPageFrag();
           currentPageIdx = minPage;
           ensurePage(currentPageIdx);
           currentPageFlow = pageEls[currentPageIdx].querySelector('.doc-flow');
           usedH = 0;
         }
-        const blockH = measureBlockHeight(block, pageEls[currentPageIdx]);
+        let blockH = preMeasuredH.get(block);
+        if (blockH === undefined){
+          flushPageFrag();
+          blockH = measureBlockHeight(block, pageEls[currentPageIdx]);
+        }
 
         if (usedH + blockH > bodyHPx + 1){
+          flushPageFrag();
           const availH = bodyHPx - usedH;
           if (isSplittableBlock(block) && availH >= 20){
             const splitResult = splitBlock(block, availH, pageEls[currentPageIdx], bodyHPx);
@@ -6782,23 +6953,33 @@
             ensurePage(currentPageIdx);
             currentPageFlow = pageEls[currentPageIdx].querySelector('.doc-flow');
             usedH = 0;
-            currentPageFlow.appendChild(block);
+            currentFrag.appendChild(block);
             usedH += blockH;
             blockIdx++;
           } else {
-            currentPageFlow.appendChild(block);
+            currentFrag.appendChild(block);
             usedH += blockH;
             blockIdx++;
           }
         } else {
-          currentPageFlow.appendChild(block);
+          currentFrag.appendChild(block);
           usedH += blockH;
           blockIdx++;
         }
       }
+      flushPageFrag();
 
-      // NOTE: no automatic page removal here — empty pages are kept until
-      // the user presses Backspace/Delete on them (MS Word style).
+      // Prune trailing empty pages beyond the last page actually populated by pagination/breaks
+      while (pageEls.length - 1 > currentPageIdx){
+        const lastPg = pageEls[pageEls.length - 1];
+        const f = lastPg?.querySelector?.('.doc-flow');
+        if (f && f.textContent.trim() === '' && !f.querySelector('img, svg, table, .doc-page-break, .doc-shape-container, .doc-chart-container, .doc-custom-note, .onenote-sticky-note')){
+          lastPg.remove();
+          pageEls.pop();
+        } else {
+          break;
+        }
+      }
 
       updateAllPageNumbers();
 
@@ -6907,7 +7088,11 @@
       block.classList.contains('doc-custom-line')
     )) return false;
     const tag = block.tagName;
-    if (!['P', 'LI', 'DIV', 'PRE', 'BLOCKQUOTE', 'UL', 'OL'].includes(tag)) return false;
+    if (!['P', 'LI', 'DIV', 'PRE', 'BLOCKQUOTE', 'UL', 'OL', 'TABLE'].includes(tag)) return false;
+    if (tag === 'TABLE'){
+      const bodyRows = block.querySelectorAll('tbody > tr, :scope > tr');
+      return bodyRows.length > 1;
+    }
     if (tag !== 'UL' && tag !== 'OL' && block.querySelector){
       if (block.querySelector('table, img, svg, .doc-shape-container, .doc-chart-container, .doc-custom-note, .doc-interactive-note, .onenote-sticky-note, .doc-custom-line')){
         return false;
@@ -6916,7 +7101,55 @@
     return true;
   }
 
+  function splitTableBlock(table, availH, pageEl){
+    const flow = pageEl.querySelector('.doc-flow');
+    const thead = table.querySelector('thead');
+    const tbody = table.querySelector('tbody') || table;
+    const rows = Array.from(tbody.children).filter(r => r.tagName === 'TR');
+    if (rows.length <= 1) return { fitPart: null, remainingPart: table };
+
+    const probeTbl = table.cloneNode(false);
+    if (thead) probeTbl.appendChild(thead.cloneNode(true));
+    const probeBody = document.createElement(tbody.tagName.toLowerCase());
+    probeTbl.appendChild(probeBody);
+    flow.appendChild(probeTbl);
+
+    let fitRows = 0;
+    for (let i = 0; i < rows.length; i++){
+      probeBody.appendChild(rows[i].cloneNode(true));
+      void probeTbl.offsetHeight;
+      const h = probeTbl.getBoundingClientRect().height;
+      if (h <= availH){
+        fitRows++;
+      } else {
+        probeBody.removeChild(probeBody.lastChild);
+        break;
+      }
+    }
+    flow.removeChild(probeTbl);
+
+    if (fitRows === 0) return { fitPart: null, remainingPart: table };
+    if (fitRows >= rows.length) return { fitPart: table, remainingPart: null };
+
+    const fitTable = table.cloneNode(false);
+    if (thead) fitTable.appendChild(thead.cloneNode(true));
+    const fitBody = document.createElement(tbody.tagName.toLowerCase());
+    for (let i = 0; i < fitRows; i++) fitBody.appendChild(rows[i]);
+    fitTable.appendChild(fitBody);
+
+    const remTable = table.cloneNode(false);
+    if (thead) remTable.appendChild(thead.cloneNode(true));
+    const remBody = document.createElement(tbody.tagName.toLowerCase());
+    for (let i = fitRows; i < rows.length; i++) remBody.appendChild(rows[i]);
+    remTable.appendChild(remBody);
+
+    return { fitPart: fitTable, remainingPart: remTable };
+  }
+
   function splitBlock(block, availH, pageEl, fullBodyH){
+    if (block.tagName === 'TABLE'){
+      return splitTableBlock(block, availH, pageEl);
+    }
     if (block.tagName === 'UL' || block.tagName === 'OL'){
       const items = Array.from(block.children).filter(c => c.tagName === 'LI');
       if (!items.length) return { fitPart: null, remainingPart: block };
@@ -7219,6 +7452,109 @@
     const pageEl = target.closest('.page');
     const idx = pageEl ? pageEls.indexOf(pageEl) : -1;
     if (idx < 0) return false;
+
+    // 0. Fast O(N) non-freezing deletion for cross-page selections or large multi-block selections
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0 && !sel.isCollapsed){
+      const range = sel.getRangeAt(0);
+      const sFlow = getAncestorFlow(range.startContainer);
+      const eFlow = getAncestorFlow(range.endContainer);
+      const sIdx = sFlow ? getFlowPageIndex(sFlow) : idx;
+      const eIdx = eFlow ? getFlowPageIndex(eFlow) : idx;
+
+      if (sFlow && eFlow && (sFlow !== eFlow || (eFlow.children.length >= 40 && range.startContainer !== range.endContainer))){
+        let intersectCount = 0;
+        if (sFlow === eFlow){
+          const kids = sFlow.children;
+          for (let i = 0; i < kids.length; i++){
+            if (range.intersectsNode(kids[i]) && ++intersectCount >= 25) break;
+          }
+        }
+        if (sFlow !== eFlow || intersectCount >= 25){
+          if (e && e.preventDefault) e.preventDefault();
+          if (e && e.stopPropagation) e.stopPropagation();
+
+          const stateBefore = captureDocState();
+          if (undoStack.length === 0 || undoStack[undoStack.length - 1].html !== stateBefore.html){
+            undoStack.push(stateBefore);
+            if (undoStack.length > MAX_UNDO) undoStack.shift();
+          }
+
+          if (sIdx === eIdx){
+            range.deleteContents();
+            if (!flowHasBlock(sFlow)){
+              const p = document.createElement('p');
+              p.innerHTML = '<br>';
+              sFlow.appendChild(p);
+              range.selectNodeContents(p);
+            }
+            range.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(range);
+          } else {
+            const firstIdx = Math.min(sIdx, eIdx);
+            const lastIdx = Math.max(sIdx, eIdx);
+            const startF = pageEls[firstIdx]?.querySelector('.doc-flow');
+            const endF = pageEls[lastIdx]?.querySelector('.doc-flow');
+
+            const tailR = document.createRange();
+            tailR.setStart(range.startContainer, range.startOffset);
+            tailR.setEnd(startF, startF.childNodes.length);
+            tailR.deleteContents();
+
+            const headR = document.createRange();
+            headR.setStart(endF, 0);
+            headR.setEnd(range.endContainer, range.endOffset);
+            headR.deleteContents();
+
+            // Merge endF remainder into startF cleanly and remove middle + trailing pages
+            while (endF.firstChild){
+              const mv = endF.firstChild;
+              if (mv.dataset && mv.dataset.pageStart) delete mv.dataset.pageStart;
+              startF.appendChild(mv);
+            }
+            const removedCount = lastIdx - firstIdx;
+            for (let p = lastIdx; p > firstIdx; p--){
+              pageEls[p]?.remove();
+            }
+            pageEls.splice(firstIdx + 1, removedCount);
+            pageEls.forEach((pEl, n) => { pEl.dataset.pageIndex = String(n); });
+
+            if (!flowHasBlock(startF)){
+              const p = document.createElement('p');
+              p.innerHTML = '<br>';
+              startF.appendChild(p);
+            }
+            activePageIndex = firstIdx;
+            docFlowEl = startF;
+            docBodyEl = startF.parentElement;
+            focusFlowEnd(startF);
+          }
+
+          // Clear any trailing empty pages left from massive deletion except page 0
+          for (let p = pageEls.length - 1; p > 0; p--){
+            const f = pageEls[p]?.querySelector('.doc-flow');
+            if (isFlowEmpty(f)){
+              pageEls[p].remove();
+              pageEls.splice(p, 1);
+            }
+          }
+          pageEls.forEach((pEl, n) => { pEl.dataset.pageIndex = String(n); });
+          activePageIndex = Math.min(activePageIndex, pageEls.length - 1);
+          docFlowEl = pageEls[activePageIndex]?.querySelector('.doc-flow');
+          docBodyEl = docFlowEl?.parentElement;
+
+          updateEmptyState(pageEls[0]?.querySelector('.doc-flow'));
+          updateAllPageNumbers();
+          schedulePaginate(true);
+          updateWordCount();
+          updateCaretInfo();
+          pushUndo();
+          notifyDocFlow();
+          return true;
+        }
+      }
+    }
 
     // 1. Empty page (2..N) + Backspace/Delete -> remove the empty page
     if (idx > 0 && isFlowEmpty(target)){
@@ -7771,6 +8107,26 @@
     }
 
     if (e.ctrlKey || e.metaKey){
+      const ck = (e.key || '').toLowerCase();
+      if (ck === 'a' && !e.shiftKey && !e.altKey){
+        if (pageEls.length > 1){
+          const firstF = pageEls[0]?.querySelector('.doc-flow');
+          const lastF = pageEls[pageEls.length - 1]?.querySelector('.doc-flow');
+          if (firstF && lastF){
+            e.preventDefault();
+            e.stopPropagation();
+            const r = document.createRange();
+            r.setStart(firstF, 0);
+            r.setEnd(lastF, lastF.childNodes.length);
+            const sel = window.getSelection();
+            if (sel){
+              sel.removeAllRanges();
+              sel.addRange(r);
+            }
+            return;
+          }
+        }
+      }
       if (e.key === 'z' && !e.shiftKey){
         e.preventDefault();
         doUndo();
@@ -7787,7 +8143,6 @@
     if (e.key && (e.key.startsWith('Arrow') || ['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Tab', 'Escape', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key))){
       return;
     }
-    setTimeout(()=> schedulePaginate(false), 0);
   }
 
   function onDocPaste(e){
@@ -8075,7 +8430,7 @@
         if (undoStack.length > MAX_UNDO) undoStack.shift();
         redoStack.length = 0;
       }
-    }, 300);
+    }, 450);
   }
 
   function captureDocState(){
@@ -8323,9 +8678,10 @@
     toggleHeader: ()=> setShowHeader(!CONFIG.showHeader),
     toggleFooter: ()=> setShowFooter(!CONFIG.showFooter),
     setPaperSize: setPaperSize,
-    print: ()=> window.print(),
+    print: ()=> { if (window.DocFlow?.triggerPrint) window.DocFlow.triggerPrint(); else window.print(); },
     config: CONFIG,
     repaginate: schedulePaginate,
+    paginateNow: ()=> paginate(true),
     loadContent: loadContent,
     getContentHtml: getContentHtml,
     getPlainText: ()=>{

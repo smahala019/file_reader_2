@@ -458,6 +458,7 @@
           if (window.DocFlow && window.DocFlow.Find) {
             window.DocFlow.Find.updateOutline();
           }
+          window.DocFlow?.syncPrintPageStyle?.();
           if (window.DocFlow && window.DocFlow.updatePptSidebar) {
             window.DocFlow.updatePptSidebar();
           }
