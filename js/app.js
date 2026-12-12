@@ -1224,7 +1224,16 @@
     setFileTabDot('green');
   }
 
+  let snapshotPersistTimer = null;
   function triggerAutoSaveTimer() {
+    if (window.DocFlow.currentMode === 'edit') {
+      if (snapshotPersistTimer) clearTimeout(snapshotPersistTimer);
+      snapshotPersistTimer = setTimeout(() => {
+        window.DocFlow?.UI?.Tabs?.saveCurrent?.();
+        window.DocFlow?.UI?.Tabs?.save?.();
+      }, 300);
+    }
+
     if (!autoSaveEnabled) return;
     if (window.DocFlow.currentMode !== 'edit') return;
 
@@ -4543,6 +4552,7 @@
     });
 
     editor.addEventListener('paste', e => {
+      if (window.DocFlow?.ImageManager?.isPasteEventHandled?.(e) || e.defaultPrevented) return;
       if (isPptxDocument()) {
         const slideCard = e.target.closest('.pptx-slide-card');
         if (!slideCard && !e.target.closest('.slide-speaker-notes') && !e.target.closest('input, textarea')) {
@@ -7098,6 +7108,7 @@
           rows.push(rowCells.join('\t'));
         }
         const tsv = rows.join('\n');
+        window.DocFlow?.ImageManager?.clearCopiedVisual?.();
         try {
           await navigator.clipboard.writeText(tsv);
         } catch (_) {
@@ -7114,6 +7125,23 @@
       };
 
       const pasteFromClipboard = async (textData = null) => {
+        const im = window.DocFlow?.ImageManager;
+        if (textData === null && im?.extractCopiedVisualHtml && im?.insertVisualCloneAtDestination) {
+          const clipRes = window.DocFlow?.readClipboardPayload
+            ? await window.DocFlow.readClipboardPayload()
+            : { rawHtml: '', rawPlain: '', clipAvailable: false };
+          const visualHtml = im.extractCopiedVisualHtml(
+            clipRes.clipAvailable
+              ? { getData: t => (t === 'text/html' ? clipRes.rawHtml : (t === 'text/plain' ? clipRes.rawPlain : '')) }
+              : null
+          );
+          if (visualHtml && im.insertVisualCloneAtDestination(visualHtml, container)) {
+            return;
+          }
+          if (clipRes.clipAvailable && clipRes.rawPlain) {
+            textData = clipRes.rawPlain;
+          }
+        }
         const table = container.querySelector('.excel-grid-table');
         if (!table) return;
         let tsv = textData;
@@ -7218,6 +7246,7 @@
       };
 
       container.addEventListener('copy', e => {
+        if (window.DocFlow?.ImageManager?.getSelectedImage?.() || window.DocFlow?.ImageManager?.getSelectedLine?.()) return;
         if (document.activeElement === formulaInput || document.activeElement === coordBox) return;
         const cells = getSelectedExcelCells();
         if (cells.length > 0) {
@@ -7228,6 +7257,7 @@
 
       container.addEventListener('cut', e => {
         if (document.body.classList.contains('reading-mode')) { e.preventDefault(); return; }
+        if (window.DocFlow?.ImageManager?.getSelectedImage?.() || window.DocFlow?.ImageManager?.getSelectedLine?.()) return;
         if (e.target.closest?.('.excel-note-body, .doc-note-body, .doc-shape-text-editor, .doc-note-title')) return;
         if (document.activeElement === formulaInput || document.activeElement === coordBox) return;
         const cells = getSelectedExcelCells();
@@ -7244,11 +7274,15 @@
 
       container.addEventListener('paste', e => {
         if (document.body.classList.contains('reading-mode')) { e.preventDefault(); return; }
+        if (window.DocFlow?.ImageManager?.isPasteEventHandled?.(e) || e.defaultPrevented) return;
+        if (window.DocFlow?.ImageManager?.tryHandleVisualPaste?.(e)) return;
         if (e.target.closest?.('.excel-note-body, .doc-note-body, .doc-shape-text-editor, .doc-note-title')) return;
         if (document.activeElement === formulaInput || document.activeElement === coordBox) return;
         const clipData = e.clipboardData?.getData('text/plain');
         if (clipData && (clipData.includes('\t') || clipData.includes('\n'))) {
+          window.DocFlow?.ImageManager?.markPasteEventHandled?.(e);
           e.preventDefault();
+          e.stopPropagation();
           pasteFromClipboard(clipData);
         }
       });
@@ -7321,6 +7355,7 @@
             window.DocFlow.Editor?.updateToolbarState?.();
           }
         } else if ((e.ctrlKey || e.metaKey) && (e.key === 'c' || e.key === 'C')) {
+          if (window.DocFlow?.ImageManager?.getSelectedImage?.() || window.DocFlow?.ImageManager?.getSelectedLine?.()) return;
           if (document.activeElement === formulaInput || document.activeElement === coordBox) return;
           const cells = getSelectedExcelCells();
           if (cells.length > 0) {
@@ -7328,6 +7363,7 @@
             copySelectedToClipboard().then(() => showToast(`Copied ${cells.length} cells`, 'info'));
           }
         } else if ((e.ctrlKey || e.metaKey) && (e.key === 'x' || e.key === 'X')) {
+          if (window.DocFlow?.ImageManager?.getSelectedImage?.() || window.DocFlow?.ImageManager?.getSelectedLine?.()) return;
           if (document.body.classList.contains('reading-mode')) { e.preventDefault(); return; }
           if (document.activeElement === formulaInput || document.activeElement === coordBox) return;
           const cells = getSelectedExcelCells();
@@ -7346,6 +7382,7 @@
           e.preventDefault();
           pasteFromClipboard();
         } else if (e.key === 'Backspace' || e.key === 'Delete') {
+          if (window.DocFlow?.ImageManager?.getSelectedImage?.() || window.DocFlow?.ImageManager?.getSelectedLine?.()) return;
           if (document.body.classList.contains('reading-mode')) { e.preventDefault(); return; }
           if (document.activeElement === formulaInput || document.activeElement === coordBox) return;
           const cells = getSelectedExcelCells();

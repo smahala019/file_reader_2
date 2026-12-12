@@ -6287,7 +6287,12 @@
   /* ================================================================
      INITIALIZATION
      ================================================================ */
+  let isDocEditorInitialized = false;
+  let hasExternalDocLoad = false;
+
   function init(){
+    if (isDocEditorInitialized) return;
+    isDocEditorInitialized = true;
     applyConfigToCSS();
     try {
       document.execCommand('styleWithCSS', false, true);
@@ -6302,7 +6307,7 @@
     docFlowEl.style.fontFamily = CONFIG.defaultFont;
     docFlowEl.style.fontSize = CONFIG.defaultFontSize+'pt';
     docFlowEl.style.lineHeight = CONFIG.defaultLineHeight;
-    setTimeout(()=>{ if (isDocxMode() && docFlowEl) docFlowEl.focus(); }, 100);
+    setTimeout(()=>{ if (!hasExternalDocLoad && isDocxMode() && docFlowEl) docFlowEl.focus(); }, 100);
   }
 
   /* ================================================================
@@ -6819,11 +6824,16 @@
             ch.remove();
           }
         });
-        Array.from(flow.querySelectorAll('.doc-page-break')).forEach(brk=>{
+        Array.from(flow.querySelectorAll('hr, .doc-page-break')).forEach(brk=>{
           if (brk.parentElement && brk.parentElement !== flow){
             const host = Array.from(flow.children).find(ch => ch.contains(brk));
-            if (host) flow.insertBefore(brk, host.nextSibling);
-            else flow.appendChild(brk);
+            if (host) {
+              const onlyThisHr = brk.tagName === 'HR' && host.textContent.replace(/[\u200B\u00A0\s]/g,'') === '' && !host.querySelector('img, svg, table');
+              flow.insertBefore(brk, host.nextSibling);
+              if (onlyThisHr) host.remove();
+            } else {
+              flow.appendChild(brk);
+            }
           }
         });
         Array.from(flow.childNodes).forEach(n=>{
@@ -6846,7 +6856,7 @@
       for (let i = 0; i < allBlocks.length; i++){
         const b = allBlocks[i];
         if (b.dataset && b.dataset.pageStart) {
-          const isNonEmpty = b.textContent.replace(/[\u200B\s]/g,'') !== '' || !!b.querySelector('img, svg, table');
+          const isNonEmpty = b.textContent.replace(/[\u200B\s]/g,'') !== '' || !!b.querySelector('img, svg, table, hr');
           if (isNonEmpty && !seenPageBreak) {
             delete b.dataset.pageStart;
           }
@@ -6973,7 +6983,7 @@
       while (pageEls.length - 1 > currentPageIdx){
         const lastPg = pageEls[pageEls.length - 1];
         const f = lastPg?.querySelector?.('.doc-flow');
-        if (f && f.textContent.trim() === '' && !f.querySelector('img, svg, table, .doc-page-break, .doc-shape-container, .doc-chart-container, .doc-custom-note, .onenote-sticky-note')){
+        if (f && f.textContent.trim() === '' && !f.querySelector('img, svg, table, hr, .doc-custom-line, .doc-page-break, .doc-shape-container, .doc-chart-container, .doc-custom-note, .onenote-sticky-note')){
           lastPg.remove();
           pageEls.pop();
         } else {
@@ -7094,7 +7104,7 @@
       return bodyRows.length > 1;
     }
     if (tag !== 'UL' && tag !== 'OL' && block.querySelector){
-      if (block.querySelector('table, img, svg, .doc-shape-container, .doc-chart-container, .doc-custom-note, .doc-interactive-note, .onenote-sticky-note, .doc-custom-line')){
+      if (block.querySelector('table, img, svg, hr, .doc-shape-container, .doc-chart-container, .doc-custom-note, .doc-interactive-note, .onenote-sticky-note, .doc-custom-line')){
         return false;
       }
     }
@@ -8151,6 +8161,9 @@
       e.stopPropagation();
       return;
     }
+    if (window.DocFlow?.ImageManager?.isPasteEventHandled?.(e) || e.defaultPrevented) return;
+    if (window.DocFlow?.ImageManager?.tryHandleVisualPaste?.(e)) return;
+
     const target = e.target?.nodeType === 3 ? e.target.parentElement : e.target;
     if (target?.closest?.('.hf-area')){
       return;
@@ -8162,56 +8175,69 @@
     if (!items) return;
 
     const clipItems = Array.from(items.items || []);
-    const hasImageItem = clipItems.some(it => it.type && it.type.startsWith('image/'));
-    const html = items.getData('text/html') || '';
+    const imageItem = clipItems.find(it => it.type && it.type.startsWith('image/'));
+    let html = items.getData('text/html') || '';
     const text = items.getData('text/plain') || '';
+    const rtf = items.getData('text/rtf') || '';
 
     // Let ImageManager handle pure screenshot / image clipboard pastes cleanly once
-    if (hasImageItem && !text.trim()){
-      if (!html) return;
-      const imgProbe = document.createElement('div');
-      imgProbe.innerHTML = html;
-      const hasOnlyImage = !!imgProbe.querySelector('img') && !(imgProbe.textContent || '').trim() && !imgProbe.querySelector('p, div, h1, h2, h3, h4, h5, h6, ul, ol, li, table, pre, blockquote');
-      if (hasOnlyImage) return;
+    if (imageItem && window.DocFlow?.isPureSingleImageHtml?.(html, text)){
+      return;
     }
 
+    window.DocFlow?.ImageManager?.markPasteEventHandled?.(e);
     e.preventDefault();
     e.stopPropagation();
 
-    pushUndo();
-    if (window.DocFlow?.sanitizePastedHtml){
-      const sanitized = window.DocFlow.sanitizePastedHtml(html, text, { mode: 'docx', target: flowTarget });
-      if (sanitized.kind === 'text'){
-        document.execCommand('insertText', false, sanitized.content);
-      } else if (sanitized.content){
-        document.execCommand('insertHTML', false, sanitized.content);
+    const finishDocPaste = (resolvedHtml) => {
+      pushUndo();
+      if (window.DocFlow?.sanitizePastedHtml){
+        const sanitized = window.DocFlow.sanitizePastedHtml(resolvedHtml, text, { mode: 'docx', target: flowTarget });
+        if (sanitized.kind === 'text'){
+          document.execCommand('insertText', false, sanitized.content);
+        } else if (sanitized.content){
+          const curS = window.getSelection();
+          const usedFrag = !!(window.DocFlow?.Editor?.insertHtmlFragmentAtRange && curS && curS.rangeCount && window.DocFlow.Editor.insertHtmlFragmentAtRange(curS.getRangeAt(0), sanitized.content, curS));
+          if (!usedFrag) document.execCommand('insertHTML', false, sanitized.content);
+        }
+      } else if (resolvedHtml){
+        const cleaned = cleanPastedHTML(resolvedHtml);
+        document.execCommand('insertHTML', false, cleaned);
+      } else if (text){
+        const paragraphs = text.replace(/\r\n?/g, '\n').split('\n');
+        if (paragraphs.length > 1){
+          const html2 = paragraphs.map(p => p ? '<p>' + escapeHTML(p) + '</p>' : '<p><br></p>').join('');
+          document.execCommand('insertHTML', false, html2);
+        } else {
+          document.execCommand('insertText', false, text);
+        }
       }
-    } else if (html){
-      const cleaned = cleanPastedHTML(html);
-      document.execCommand('insertHTML', false, cleaned);
-    } else if (text){
-      const paragraphs = text.replace(/\r\n?/g, '\n').split('\n');
-      if (paragraphs.length > 1){
-        const html2 = paragraphs.map(p => p ? '<p>' + escapeHTML(p) + '</p>' : '<p><br></p>').join('');
-        document.execCommand('insertHTML', false, html2);
-      } else {
-        document.execCommand('insertText', false, text);
-      }
+
+      // Flatten any nested <p> > <p> left by contenteditable insertHTML inside flow
+      Array.from(flowTarget.querySelectorAll('p p')).forEach(innerP => {
+        const outer = innerP.closest('.doc-flow > p');
+        if (outer && outer.parentNode === flowTarget){
+          outer.parentNode.insertBefore(innerP, outer.nextSibling);
+          if (!outer.textContent.trim() && !outer.querySelector('img, svg, table, hr')) outer.remove();
+        }
+      });
+
+      updateEmptyState(flowTarget);
+      paginate(true);
+      window.DocFlow?.ImageManager?.refreshElementListeners?.();
+      updateWordCount();
+      notifyDocFlow();
+    };
+
+    const hasLocalFileImgs = !!(html && /(file:\/\/|<v:imagedata|<img[^>]+src=["']\s*file:)/i.test(html));
+    const imageFileForMixed = (hasLocalFileImgs && imageItem) ? imageItem.getAsFile() : null;
+    if (hasLocalFileImgs && (imageFileForMixed || /\\pict\b/i.test(rtf)) && window.DocFlow?.resolveClipboardMixedImageHtml){
+      window.DocFlow.resolveClipboardMixedImageHtml(html, text, imageFileForMixed, window.DocFlow?.ImageManager?.optimizeImage, rtf)
+        .then(finishDocPaste);
+      return;
     }
 
-    // Flatten any nested <p> > <p> left by contenteditable insertHTML inside flow
-    Array.from(flowTarget.querySelectorAll('p p')).forEach(innerP => {
-      const outer = innerP.closest('.doc-flow > p');
-      if (outer && outer.parentNode === flowTarget){
-        outer.parentNode.insertBefore(innerP, outer.nextSibling);
-        if (!outer.textContent.trim() && !outer.querySelector('img, svg, table')) outer.remove();
-      }
-    });
-
-    updateEmptyState(flowTarget);
-    paginate(true);
-    updateWordCount();
-    notifyDocFlow();
+    finishDocPaste(html);
   }
 
   function cleanPastedHTML(html){
@@ -8572,6 +8598,8 @@
      DOCFLOW TAB INTEGRATION HELPERS
      ================================================================ */
   function loadContent(html, settings){
+    hasExternalDocLoad = true;
+    if (!isDocEditorInitialized) init();
     if (paginateTimer){ clearTimeout(paginateTimer); paginateTimer = null; }
     if (undoTimer){ clearTimeout(undoTimer); undoTimer = null; }
     undoStack.length = 0;
@@ -8625,6 +8653,7 @@
       p.innerHTML = '<br>';
       docFlowEl.appendChild(p);
     }
+    window.DocFlow?.ImageManager?.refreshElementListeners?.();
 
     setupHeaderFooter();
     if (headerSource) headerSource.innerHTML = (settings && settings.header) ? settings.header : '';
@@ -8644,6 +8673,7 @@
 
     requestAnimationFrame(()=>{
       paginate(true);
+      window.DocFlow?.ImageManager?.refreshElementListeners?.();
       updateEmptyState(docFlowEl);
       updateStatus();
       undoStack.push(captureDocState());
@@ -8881,14 +8911,16 @@
   /* ================================================================
      BOOT
      ================================================================ */
-  window.addEventListener('DOMContentLoaded', ()=>{
-    init();
-    setupHeaderFooter();
-    applyHeaderFooterVisibility();
-    if (loadFromStorage()){
-      schedulePaginate(true);
+  document.addEventListener('DOMContentLoaded', ()=>{
+    if (!isDocEditorInitialized) init();
+    if (!hasExternalDocLoad){
+      setupHeaderFooter();
+      applyHeaderFooterVisibility();
+      if (loadFromStorage()){
+        schedulePaginate(true);
+      }
+      setTimeout(()=> pushUndo(), 500);
     }
-    setTimeout(()=> pushUndo(), 500);
     setInterval(saveToStorage, 5000);
     const wsEl = document.getElementById('workspace');
     if (wsEl) wsEl.addEventListener('input', ()=> pushUndo(), true);

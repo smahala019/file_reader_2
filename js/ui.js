@@ -387,6 +387,11 @@
           if (editorWrap) editorWrap.style.display = '';
         }
 
+        window.DocFlow?.ImageManager?.refreshElementListeners?.();
+        requestAnimationFrame(() => {
+          window.DocFlow?.ImageManager?.refreshElementListeners?.();
+        });
+
         // Auto-adjust editor canvas for Excel / CSV mode (Bug 6)
         const isExcelOrCsv = (tab.name && (tab.name.endsWith('.xlsx') || tab.name.endsWith('.xls') || tab.name.endsWith('.csv'))) ||
           tab.fileType === 'EXCEL' || tab.fileType === 'CSV' || (tab.content && tab.content.includes('excel-spreadsheet-container'));
@@ -488,16 +493,24 @@
           }
         });
 
-        if (!tab.content || tab.content === '<p><br></p>') {
+        if (tab.storedInIdb || !tab.content || tab.content === '<p><br></p>') {
           const pdfStore = window.DocFlow?.PdfStore;
           if (pdfStore) {
             Promise.resolve(pdfStore.get('content-' + tab.id)).then(storedContent => {
-              if (storedContent && storedContent.length > (tab.content || '').length) {
+              tab._pendingIdbLoad = false;
+              if (storedContent && (tab.storedInIdb || storedContent.length > (tab.content || '').length)) {
                 tab.content = storedContent;
-                if (editor) editor.innerHTML = storedContent;
+                if (isDocxDoc && window.DocEditor?.loadContent) {
+                  window.DocEditor.loadContent(storedContent, tab.docxSettings);
+                } else if (editor) {
+                  editor.innerHTML = storedContent;
+                }
                 window.DocFlow?.Editor?.resetHistoryForTab?.(storedContent);
+                window.DocFlow?.ImageManager?.refreshElementListeners?.();
+                window.DocFlow?.updatePptSidebar?.();
+                if (isExcelOrCsv) window.DocFlow?.setupExcelInteractions?.();
               }
-            }).catch(() => {});
+            }).catch(() => { tab._pendingIdbLoad = false; });
           }
         }
       } else if (tab.type === 'pdf') {
@@ -798,25 +811,22 @@
 
     save() {
       try {
-        const meta = this.list.map(t => ({
-          id: t.id,
-          name: t.name,
-          fileType: t.fileType,
-          type: t.type,
-          modified: false,
-          scroll: t.scroll,
-          layoutSettings: t.layoutSettings || null
-        }));
-        localStorage.setItem('df-tabs', JSON.stringify(meta));
-        localStorage.setItem('df-active', this.activeId || '');
-
         const pdfStore = window.DocFlow?.PdfStore;
 
         this.list.forEach(t => {
           if (t.type === 'edit') {
+            if (t._pendingIdbLoad) {
+              t._storedInIdb = true;
+              return;
+            }
             try {
               localStorage.setItem('df-tab-' + t.id, t.content);
+              t._storedInIdb = false;
+              t.storedInIdb = false;
             } catch (err) {
+              t._storedInIdb = true;
+              t.storedInIdb = true;
+              try { localStorage.removeItem('df-tab-' + t.id); } catch (_) {}
               console.warn('Quota warning for tab ' + t.id + ':', err);
             }
             if (pdfStore && t.content) {
@@ -829,6 +839,20 @@
             }
           }
         });
+
+        const meta = this.list.map(t => ({
+          id: t.id,
+          name: t.name,
+          fileType: t.fileType,
+          type: t.type,
+          modified: false,
+          scroll: t.scroll,
+          layoutSettings: t.layoutSettings || null,
+          docxSettings: t.docxSettings || null,
+          storedInIdb: !!(t._storedInIdb || t.storedInIdb)
+        }));
+        localStorage.setItem('df-tabs', JSON.stringify(meta));
+        localStorage.setItem('df-active', this.activeId || '');
         return true;
       } catch (e) {
         console.warn('Storage save failed:', e);
@@ -857,6 +881,9 @@
             scroll: m.scroll || 0,
             content,
             layoutSettings: m.layoutSettings || null,
+            docxSettings: m.docxSettings || null,
+            storedInIdb: !!m.storedInIdb,
+            _pendingIdbLoad: !!m.storedInIdb,
             pdfData: null,
             pdfDoc: null
           };

@@ -11,6 +11,17 @@
   let selectedImage = null;
   let activeImageToolbar = null;
   let imgMode = 'url';
+  const boundImages = new WeakSet();
+  const boundShapes = new WeakSet();
+  const boundLines = new WeakSet();
+
+  function persistVisualState() {
+    window.DocFlow.Editor?.notifyChange?.();
+    if (window.DocFlow?.UI?.Tabs) {
+      window.DocFlow.UI.Tabs.saveCurrent();
+      window.DocFlow.UI.Tabs.save();
+    }
+  }
 
   const SUPPORTED_IMAGE_EXTS = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg', 'avif', 'ico'];
 
@@ -21,11 +32,15 @@
     return SUPPORTED_IMAGE_EXTS.includes(ext);
   }
 
-  // Optimize & Compress Image (prevents localStorage quota blowouts)
+  // Optimize & Compress Image (prevents localStorage quota blowouts while keeping SVG & Animated GIF intact)
   function optimizeImage(file, maxWidth = 1600, maxHeight = 1600, quality = 0.88) {
     return new Promise((resolve, reject) => {
-      // SVG can be read directly as DataURL without lossy rasterization
-      if (file.type === 'image/svg+xml' || (file.name && file.name.toLowerCase().endsWith('.svg'))) {
+      // Preserve SVGs and Animated GIFs natively as DataURL without flattening frames on canvas
+      if (
+        file.type === 'image/svg+xml' ||
+        file.type === 'image/gif' ||
+        (file.name && /\.(svg|gif)$/i.test(file.name))
+      ) {
         const reader = new FileReader();
         reader.onload = () => resolve(reader.result);
         reader.onerror = reject;
@@ -202,6 +217,7 @@
     window.DocFlow.Editor.insertNodeAtCursor(img);
     attachImageListeners(img);
     selectImage(img);
+    persistVisualState();
     return img;
   }
 
@@ -484,6 +500,289 @@
   // ==========================================================================
   let isClipboardPasteInitialized = false;
   let isPasting = false;
+  let isInsertingVisual = false;
+  let copiedVisualClipboard = null;
+  let pasteEventObservedSeq = 0;
+  const handledPasteEvents = new WeakSet();
+  const VISUAL_COPY_MIME = 'application/x-docflow-visual';
+  const VISUAL_ROOT_SEL = 'img, svg, .doc-shape-container, .doc-chart-container, .doc-custom-note, .doc-interactive-note, .onenote-sticky-note, .excel-floating-note, .doc-note-card, .doc-custom-line, hr.doc-custom-line, i[class*="fa-"], [data-df-copied-visual="1"]';
+
+  function isPasteEventHandled(e) {
+    return !!(e && (handledPasteEvents.has(e) || e.defaultPrevented));
+  }
+
+  function markPasteEventHandled(e) {
+    if (e) handledPasteEvents.add(e);
+  }
+
+  function clearCopiedVisual() {
+    copiedVisualClipboard = null;
+  }
+
+  function getVisualElementFromSelection() {
+    if (selectedLine && document.contains(selectedLine)) return selectedLine;
+    if (selectedImage && document.contains(selectedImage)) return selectedImage;
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || sel.isCollapsed) return null;
+    try {
+      const range = sel.getRangeAt(0);
+      if (range.startContainer.nodeType === Node.ELEMENT_NODE && range.endContainer === range.startContainer && range.endOffset - range.startOffset === 1) {
+        const directChild = range.startContainer.childNodes[range.startOffset];
+        if (directChild?.nodeType === 1 && directChild.matches?.(VISUAL_ROOT_SEL)) {
+          return directChild;
+        }
+      }
+      const frag = range.cloneContents();
+      const nonEmptyText = Array.from(frag.childNodes).some(n => n.nodeType === 3 && n.textContent.trim() !== '');
+      if (nonEmptyText) return null;
+      const els = Array.from(frag.children || []).filter(el => el.tagName !== 'BR');
+      if (els.length === 1 && els[0].matches?.(VISUAL_ROOT_SEL)) {
+        const startAnc = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+        const found = startAnc?.closest?.(VISUAL_ROOT_SEL);
+        if (found) return found;
+        return els[0];
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  function serializeVisualElement(el) {
+    if (!el || !el.cloneNode) return null;
+    const clone = el.cloneNode(true);
+    clone.classList?.remove('df-selected-img', 'df-selected-image', 'df-selected-line', 'selected', 'active', 'active-slide');
+    if (clone.style?.outline) clone.style.outline = '';
+    if (clone.dataset) {
+      delete clone.dataset.dfImgBound;
+      delete clone.dataset.dfShapeBound;
+    }
+    clone.querySelectorAll?.('.df-img-toolbar, .df-resize-handle, .df-img-move-handle, .df-line-move-handle, .df-line-resize-handle, .df-line-plus-btn, .df-line-popover, .df-note-toolbar').forEach(h => h.remove());
+    clone.querySelectorAll?.('script, meta, link, iframe, object, embed').forEach(x => x.remove());
+    clone.setAttribute?.('data-df-copied-visual', '1');
+    const cleanHtml = clone.outerHTML;
+    copiedVisualClipboard = { html: cleanHtml, ts: Date.now() };
+    return copiedVisualClipboard;
+  }
+
+  function copySelectedVisualToClipboard(clipboardData = null, cutSource = false) {
+    const target = getVisualElementFromSelection();
+    if (!target) return false;
+    const payload = serializeVisualElement(target);
+    if (!payload) return false;
+
+    if (clipboardData) {
+      try { clipboardData.setData(VISUAL_COPY_MIME, payload.html); } catch (_) {}
+      clipboardData.setData('text/html', payload.html);
+      clipboardData.setData('text/plain', '');
+    } else if (navigator.clipboard) {
+      if (typeof window.ClipboardItem === 'function' && typeof navigator.clipboard.write === 'function') {
+        try {
+          navigator.clipboard.write([
+            new ClipboardItem({
+              'text/html': new Blob([payload.html], { type: 'text/html' }),
+              'text/plain': new Blob([''], { type: 'text/plain' })
+            })
+          ]).catch(() => {});
+        } catch (_) {}
+      } else if (typeof navigator.clipboard.writeText === 'function') {
+        try { navigator.clipboard.writeText('').catch(() => {}); } catch (_) {}
+      }
+    }
+
+    if (cutSource && document.contains(target)) {
+      const parentDock = target.closest('.excel-chart-dock-area');
+      const isLine = isNoteElement(target) || target.tagName === 'HR' || target.classList?.contains('doc-custom-line');
+      target.remove();
+      if (parentDock && !parentDock.querySelector('.doc-chart-container')) parentDock.remove();
+      if (isLine) deselectLine();
+      else deselectImage();
+      persistVisualState();
+      showToast('Element cut to clipboard', 'info');
+    } else {
+      showToast(isNoteElement(target) ? 'Note copied' : (target.tagName === 'HR' || target.classList?.contains('doc-custom-line') ? 'Line copied' : 'Element copied to clipboard'), 'info');
+    }
+    return true;
+  }
+
+  function extractCopiedVisualHtml(clipboard) {
+    if (!clipboard) {
+      if (copiedVisualClipboard && Date.now() - copiedVisualClipboard.ts < 300000) {
+        return copiedVisualClipboard.html;
+      }
+      return null;
+    }
+    const mimeVal = clipboard.getData?.(VISUAL_COPY_MIME);
+    if (mimeVal && mimeVal.trim()) return mimeVal;
+
+    const html = clipboard.getData?.('text/html') || '';
+    const plain = clipboard.getData?.('text/plain') || '';
+
+    if (html) {
+      const probe = document.createElement('div');
+      probe.innerHTML = html;
+      const directMarker = probe.querySelector('[data-df-copied-visual="1"]');
+      if (directMarker) return directMarker.outerHTML;
+      const nonEmptyText = Array.from(probe.childNodes).some(n => n.nodeType === 3 && n.textContent.trim() !== '');
+      const topEls = Array.from(probe.children || []).filter(el => el.tagName !== 'BR' && !/^(META|STYLE|TITLE|LINK)$/i.test(el.tagName));
+      if (!nonEmptyText && topEls.length === 1 && topEls[0].matches?.(VISUAL_ROOT_SEL)) {
+        return topEls[0].outerHTML;
+      }
+    }
+
+    if (!html && !plain.trim() && copiedVisualClipboard && Date.now() - copiedVisualClipboard.ts < 300000) {
+      return copiedVisualClipboard.html;
+    }
+
+    if (plain && /<(img|svg|div class="doc-shape|div class="doc-chart|div class="doc-custom-note|div class="doc-interactive-note|div class="onenote-sticky-note|hr class="doc-custom-line|i class="[^"]*fa-)/i.test(plain.trim())) {
+      const probe = document.createElement('div');
+      probe.innerHTML = plain.trim();
+      const topEls = Array.from(probe.children || []).filter(el => el.tagName !== 'BR');
+      if (topEls.length === 1 && topEls[0].matches?.(VISUAL_ROOT_SEL)) {
+        return topEls[0].outerHTML;
+      }
+    }
+    return null;
+  }
+
+  function prepareFreshVisualElement(rawVisualHtml) {
+    const temp = document.createElement('div');
+    temp.innerHTML = rawVisualHtml || '';
+    temp.querySelectorAll('script, style, meta, link, iframe, object, embed, applet, .df-img-toolbar, .df-resize-handle, .df-img-move-handle, .df-line-move-handle, .df-line-resize-handle, .df-line-plus-btn, .df-line-popover').forEach(el => el.remove());
+    temp.querySelectorAll('*').forEach(el => {
+      [...el.attributes].forEach(attr => {
+        const n = attr.name.toLowerCase();
+        if (n.startsWith('on') || ((n === 'href' || n === 'src') && attr.value.trim().toLowerCase().startsWith('javascript:'))) {
+          el.removeAttribute(attr.name);
+        }
+      });
+      if (el.dataset) {
+        delete el.dataset.dfImgBound;
+        delete el.dataset.dfShapeBound;
+      }
+    });
+    const node = Array.from(temp.children).find(el => el.tagName !== 'BR') || temp.firstElementChild;
+    if (!node) return null;
+
+    node.removeAttribute('data-df-copied-visual');
+    node.classList?.remove('df-selected-img', 'df-selected-image', 'df-selected-line', 'selected', 'active', 'active-slide');
+    if (node.style?.outline) node.style.outline = '';
+    if (node.id) {
+      const prefix = node.id.split('-')[0].split('_')[0] || 'el';
+      node.id = `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    }
+    node.querySelectorAll?.('[id]').forEach(el => {
+      const prefix = el.id.split('-')[0].split('_')[0] || 'el';
+      el.id = `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    });
+    return node;
+  }
+
+  function insertVisualCloneAtDestination(rawVisualHtml, targetEl = null) {
+    if (!rawVisualHtml || isInsertingVisual) return false;
+    isInsertingVisual = true;
+    try {
+      const node = prepareFreshVisualElement(rawVisualHtml);
+      if (!node) return false;
+
+      const excelContainer = document.querySelector('.excel-spreadsheet-container');
+      const isExcel = !!excelContainer && (document.body.dataset.mode === 'excel' || window.DocFlow?.isExcelExtensionDoc?.());
+      const isPpt = !isExcel && !!window.DocFlow?.isPptxDocument?.();
+      const isDocx = !isExcel && !isPpt && isDocxMode();
+
+      if (isExcel && excelContainer) {
+        if (getComputedStyle(excelContainer).position === 'static') {
+          excelContainer.style.position = 'relative';
+        }
+        node.style.position = 'absolute';
+        const activeCell = (window._activeExcelCell && excelContainer.contains(window._activeExcelCell))
+          ? window._activeExcelCell
+          : (excelContainer.querySelector('td.excel-cell-selected') || excelContainer.querySelector('tbody td'));
+        if (activeCell) {
+          const cRect = activeCell.getBoundingClientRect();
+          const pRect = excelContainer.getBoundingClientRect();
+          node.style.left = Math.max(10, Math.round(cRect.left - pRect.left + excelContainer.scrollLeft + 15)) + 'px';
+          node.style.top = Math.max(10, Math.round(cRect.top - pRect.top + excelContainer.scrollTop + 15)) + 'px';
+        } else {
+          node.style.left = '60px';
+          node.style.top = '60px';
+        }
+        node.style.zIndex = node.style.zIndex || '25';
+        excelContainer.appendChild(node);
+      } else if (isPpt) {
+        const curSlide = targetEl?.closest?.('.pptx-slide-wrapper') || window.DocFlow?.getCurrentSlideWrapper?.() || document.querySelector('.pptx-slide-wrapper.active-slide') || document.querySelector('.pptx-slide-card');
+        const slideCard = targetEl?.closest?.('.pptx-slide-card') || (curSlide ? (curSlide.classList.contains('pptx-slide-card') ? curSlide : curSlide.querySelector('.pptx-slide-card')) : null);
+        if (!slideCard) return false;
+        slideCard.querySelector('.slide-placeholder-text')?.remove();
+        const wPx = parseFloat(node.style.width) || (node.tagName === 'IMG' ? 200 : 110);
+        const hPx = parseFloat(node.style.height) || (node.tagName === 'IMG' ? 140 : 100);
+        node.style.margin = '0';
+        node.style.cursor = 'move';
+        if (window.DocFlow?.placePptSlideElement) {
+          window.DocFlow.placePptSlideElement(slideCard, node, { defaultW: Math.round(wPx), defaultH: Math.round(hPx) });
+        } else {
+          node.style.position = 'absolute';
+          node.style.left = '80px';
+          node.style.top = '80px';
+          node.style.zIndex = node.style.zIndex || '15';
+          slideCard.appendChild(node);
+        }
+      } else {
+        // Flow / DOCX / Rich / HTML / MD / TXT document
+        if (node.style.position === 'absolute') {
+          node.style.position = 'relative';
+          node.style.left = '';
+          node.style.top = '';
+        }
+        node.style.whiteSpace = 'normal';
+        if (isNoteElement(node) && !node.style.fontFamily) {
+          node.style.fontFamily = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+        }
+        if (node.classList?.contains('ppt-slide-embedded-img')) {
+          node.classList.remove('ppt-slide-embedded-img');
+          node.dataset.wrap = node.dataset.wrap === 'slide-free' ? 'inline' : (node.dataset.wrap || 'inline');
+          node.style.margin = '4px 8px 4px 0';
+          node.style.display = 'inline-block';
+        }
+        const prevSelected = selectedImage || selectedLine;
+        const container = isDocx ? document.getElementById('workspace') : document.getElementById('editor');
+        if (prevSelected && document.contains(prevSelected) && (!container || container.contains(prevSelected))) {
+          prevSelected.insertAdjacentElement('afterend', node);
+        } else {
+          window.DocFlow?.Editor?.insertNodeAtCursor?.(node);
+        }
+        if (isDocx) window.DocEditor?.repaginate?.(true);
+      }
+
+      if (node.matches?.('hr, .doc-custom-line, .doc-custom-note, .doc-interactive-note, .onenote-sticky-note, .excel-floating-note, .doc-note-card')) {
+        attachLineListeners(node);
+        selectLine(node);
+      } else {
+        if (node.classList?.contains('doc-shape-container') || node.classList?.contains('doc-chart-container')) {
+          attachShapeListeners(node);
+        } else if (node.tagName === 'IMG') {
+          attachImageListeners(node);
+        }
+        selectImage(node);
+      }
+      refreshElementListeners();
+      persistVisualState();
+      return true;
+    } finally {
+      isInsertingVisual = false;
+    }
+  }
+
+  function tryHandleVisualPaste(e) {
+    if (!e || isPasteEventHandled(e) || document.body.classList.contains('reading-mode')) return false;
+    if (e.target?.closest?.('input, textarea, select, .modal-overlay, #findBar')) return false;
+    const visualHtml = extractCopiedVisualHtml(e.clipboardData);
+    if (!visualHtml) return false;
+    markPasteEventHandled(e);
+    e.preventDefault();
+    e.stopPropagation();
+    isPasting = true;
+    setTimeout(() => { isPasting = false; }, 120);
+    return insertVisualCloneAtDestination(visualHtml, e.target);
+  }
 
   function setupClipboardPaste() {
     const editor = $('#editor');
@@ -491,7 +790,11 @@
     isClipboardPasteInitialized = true;
 
     const handlePaste = async e => {
-      if (e.defaultPrevented || isPasting || document.body.classList.contains('reading-mode')) return;
+      if (isPasteEventHandled(e) || isPasting || document.body.classList.contains('reading-mode')) return;
+
+      if (tryHandleVisualPaste(e)) {
+        return;
+      }
 
       // In Excel mode, let the spreadsheet container handle cell tabular paste
       if (document.body.dataset.mode === 'excel' && (e.target.closest('.excel-grid-table') || e.target.closest('.excel-spreadsheet-container'))) {
@@ -503,11 +806,20 @@
 
       const items = Array.from(clipboard.items || []);
       const imageItem = items.find(it => it.type && it.type.startsWith('image/'));
+      const fmt = window.DocFlow?.Editor?.getDocFormatKind?.(e.target) || 'doc';
+      let html = clipboard.getData('text/html') || '';
+      const plain = clipboard.getData('text/plain') || '';
+      const rtf = clipboard.getData('text/rtf') || '';
+      const isPureSingleImg = window.DocFlow?.isPureSingleImageHtml
+        ? window.DocFlow.isPureSingleImageHtml(html, plain)
+        : !plain.trim();
 
-      if (imageItem) {
+      if (imageItem && isPureSingleImg) {
+        markPasteEventHandled(e);
         e.preventDefault();
+        e.stopPropagation();
         isPasting = true;
-        setTimeout(() => { isPasting = false; }, 300);
+        setTimeout(() => { isPasting = false; }, 200);
         const file = imageItem.getAsFile();
         if (file) {
           try {
@@ -522,26 +834,33 @@
         return;
       }
 
-      // Paste visual elements or formatted content (Issue 1.a single paste)
-      const fmt = window.DocFlow?.Editor?.getDocFormatKind?.(e.target) || 'doc';
-      const html = clipboard.getData('text/html');
-      const plain = clipboard.getData('text/plain') || '';
+      const hasLocalFileImgs = !!(html && /(file:\/\/|<v:imagedata|<img[^>]+src=["']\s*file:)/i.test(html));
+      const imageFileForMixed = (hasLocalFileImgs && imageItem) ? imageItem.getAsFile() : null;
+      if (hasLocalFileImgs && (imageFileForMixed || /\\pict\b/i.test(rtf)) && window.DocFlow?.resolveClipboardMixedImageHtml) {
+        markPasteEventHandled(e);
+        e.preventDefault();
+        e.stopPropagation();
+        isPasting = true;
+        setTimeout(() => { isPasting = false; }, 250);
+        html = await window.DocFlow.resolveClipboardMixedImageHtml(html, plain, imageFileForMixed, optimizeImage, rtf);
+      }
 
-      if (fmt === 'html-code' || fmt === 'md-code' || fmt === 'txt' || fmt === 'html' || fmt === 'md' || fmt === 'docx' || fmt === 'doc') {
+      if (fmt === 'html-code' || fmt === 'md-code' || fmt === 'txt' || fmt === 'html' || fmt === 'md' || fmt === 'docx' || fmt === 'doc' || fmt === 'pptx') {
         const shouldHandleDocPaste =
           fmt === 'html-code' ||
           fmt === 'md-code' ||
           fmt === 'txt' ||
           !!html ||
-          (plain && /<(table|img|svg|div class="doc-shape|div class="doc-chart|div class="doc-custom-note|div class="doc-interactive-note|div class="onenote-sticky-note|hr class="doc-custom-line)/i.test(plain));
+          (plain && /<(table|img|svg|hr|div class="doc-shape|div class="doc-chart|div class="doc-custom-note|div class="doc-interactive-note|div class="onenote-sticky-note|hr class="doc-custom-line)/i.test(plain));
 
         if (shouldHandleDocPaste && window.DocFlow?.sanitizePastedHtml) {
           const sanitized = window.DocFlow.sanitizePastedHtml(html, plain, { mode: fmt, target: e.target });
           if (sanitized && (sanitized.content || sanitized.kind === 'text')) {
+            markPasteEventHandled(e);
             e.preventDefault();
             e.stopPropagation();
             isPasting = true;
-            setTimeout(() => { isPasting = false; }, 300);
+            setTimeout(() => { isPasting = false; }, 200);
             if (sanitized.kind === 'text') {
               window.DocFlow.Editor.insertCleanTextAtCursor(
                 sanitized.content,
@@ -562,7 +881,6 @@
       if (html) {
         const temp = document.createElement('div');
         temp.innerHTML = html;
-        // Only strip dangerous script/executable elements and attributes, preserving styles, classes, SVG, tables, notes, shapes, and images
         temp.querySelectorAll('script, meta, link, iframe, object, embed, applet').forEach(el => el.remove());
         temp.querySelectorAll('*').forEach(el => {
           [...el.attributes].forEach(attr => {
@@ -573,19 +891,20 @@
           });
         });
 
-        // Ensure newly pasted elements get fresh IDs and clean selection classes
         temp.querySelectorAll('[id]').forEach(el => {
           const prefix = el.id.split('-')[0] || 'el';
           el.id = `${prefix}-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
         });
-        temp.querySelectorAll('.df-selected-line, .df-selected-image, .selected, .active').forEach(el => {
-          el.classList.remove('df-selected-line', 'df-selected-image', 'selected', 'active');
+        temp.querySelectorAll('.df-selected-line, .df-selected-image, .df-selected-img, .selected, .active').forEach(el => {
+          el.classList.remove('df-selected-line', 'df-selected-image', 'df-selected-img', 'selected', 'active');
         });
 
         if (temp.innerHTML.trim()) {
+          markPasteEventHandled(e);
           e.preventDefault();
+          if (fmt !== 'pptx') e.stopPropagation();
           isPasting = true;
-          setTimeout(() => { isPasting = false; }, 300);
+          setTimeout(() => { isPasting = false; }, 200);
           window.DocFlow.Editor.insertHtmlAtCursor(temp.innerHTML);
           window.DocFlow.Editor?.notifyChange?.();
           setTimeout(() => {
@@ -595,11 +914,12 @@
         }
       }
 
-      // Check if text/plain contains raw visual element markup (Issue 1.a single paste)
       if (plain && /<(table|img|svg|div class="doc-shape|div class="doc-chart|div class="doc-custom-note|div class="doc-interactive-note|div class="onenote-sticky-note|hr class="doc-custom-line)/i.test(plain)) {
+        markPasteEventHandled(e);
         e.preventDefault();
+        if (fmt !== 'pptx') e.stopPropagation();
         isPasting = true;
-        setTimeout(() => { isPasting = false; }, 300);
+        setTimeout(() => { isPasting = false; }, 200);
         const temp = document.createElement('div');
         temp.innerHTML = plain;
         temp.querySelectorAll('script, meta, link, iframe, object, embed, applet').forEach(el => el.remove());
@@ -607,8 +927,8 @@
           const prefix = el.id.split('-')[0] || 'el';
           el.id = `${prefix}-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
         });
-        temp.querySelectorAll('.df-selected-line, .df-selected-image, .selected, .active').forEach(el => {
-          el.classList.remove('df-selected-line', 'df-selected-image', 'selected', 'active');
+        temp.querySelectorAll('.df-selected-line, .df-selected-image, .df-selected-img, .selected, .active').forEach(el => {
+          el.classList.remove('df-selected-line', 'df-selected-image', 'df-selected-img', 'selected', 'active');
         });
         window.DocFlow.Editor.insertHtmlAtCursor(temp.innerHTML);
         window.DocFlow.Editor?.notifyChange?.();
@@ -622,6 +942,11 @@
     editor.addEventListener('paste', handlePaste);
     const workspace = document.getElementById('workspace');
     if (workspace) workspace.addEventListener('paste', handlePaste);
+    document.addEventListener('paste', e => {
+      if (!isPasteEventHandled(e)) {
+        tryHandleVisualPaste(e);
+      }
+    });
   }
 
   // ==========================================================================
@@ -697,6 +1022,7 @@
   function selectImage(img) {
     if (document.body.classList.contains('reading-mode')) return;
     deselectImage();
+    deselectLine();
     selectedImage = img;
     img.classList.add('df-selected-img');
     createHandles(img);
@@ -790,7 +1116,7 @@
         document.removeEventListener('mouseup', onMouseUp);
         document.removeEventListener('touchmove', onMouseMove);
         document.removeEventListener('touchend', onMouseUp);
-        window.DocFlow.Editor?.notifyChange();
+        persistVisualState();
       };
 
       handle.addEventListener('mousedown', e => {
@@ -971,7 +1297,7 @@
           }
           positionAllHandles(img);
           if (activeImageToolbar) positionImageToolbar(img, activeImageToolbar);
-          window.DocFlow.Editor?.notifyChange();
+          persistVisualState();
           window.DocFlow.Editor?.saveSnapshot?.(true);
           showToast(`Shape fitted to cell ${cell.dataset.coord || ''}`, 'success');
           return;
@@ -998,7 +1324,7 @@
 
       positionAllHandles(img);
       if (activeImageToolbar) positionImageToolbar(img, activeImageToolbar);
-      window.DocFlow.Editor?.notifyChange();
+      persistVisualState();
     };
 
     moveHandle.addEventListener('mousedown', e => {
@@ -1177,6 +1503,9 @@
         <option value="drop-shadow(4px 6px 12px rgba(0,0,0,0.5))" ${img.style.filter?.includes('4px 6px 12px') ? 'selected' : ''}>Heavy 3D</option>
       </select>
       <div class="df-img-sep"></div>
+      <button class="df-img-btn" data-action="rotate-ccw" title="Rotate Left 90°"><i class="fas fa-rotate-left"></i></button>
+      <button class="df-img-btn" data-action="rotate-cw" title="Rotate Right 90°"><i class="fas fa-rotate-right"></i></button>
+      <div class="df-img-sep"></div>
       <button class="df-img-btn" data-action="crop" title="Crop image"><i class="fas fa-crop"></i> Crop</button>
       <button class="df-img-btn" data-action="alt" title="Edit description / caption"><i class="fas fa-closed-captioning"></i></button>
       <button class="df-img-btn danger" data-action="delete" title="Delete image"><i class="fas fa-trash-can"></i></button>
@@ -1199,9 +1528,9 @@
       } else {
         img.style.width = val;
       }
-      window.DocFlow.Editor.notifyChange();
+      persistVisualState();
       positionImageToolbar(img, toolbar);
-      if (activeResizeHandle) positionResizeHandle(img, activeResizeHandle);
+      positionAllHandles(img);
     });
 
     // Wrap Select
@@ -1209,8 +1538,9 @@
     wrapSelect?.addEventListener('change', e => {
       const mode = e.target.value;
       setImageWrapMode(img, mode);
+      persistVisualState();
       positionImageToolbar(img, toolbar);
-      if (activeResizeHandle) positionResizeHandle(img, activeResizeHandle);
+      positionAllHandles(img);
       showToast(`Text wrap: ${wrapSelect.options[wrapSelect.selectedIndex].text}`, 'info');
     });
 
@@ -1225,7 +1555,7 @@
         img.style.filter = val;
         img.setAttribute('data-shadow', val);
       }
-      window.DocFlow.Editor?.notifyChange();
+      persistVisualState();
       showToast('Updated shape/icon shadow', 'info');
     });
 
@@ -1241,20 +1571,33 @@
         return;
       } else if (action === 'shape-text') {
         addOrEditTextInShape(img);
+      } else if (action === 'rotate-ccw' || action === 'rotate-cw') {
+        const curRot = parseFloat(img.dataset.rotation || '0') || 0;
+        const delta = action === 'rotate-cw' ? 90 : -90;
+        const nextRot = ((curRot + delta) % 360 + 360) % 360;
+        img.dataset.rotation = String(nextRot);
+        img.style.transform = nextRot ? `rotate(${nextRot}deg)` : '';
+        positionAllHandles(img);
+        positionImageToolbar(img, toolbar);
+        persistVisualState();
+        showToast(`Rotated ${nextRot}°`, 'info');
       } else if (action === 'align-left') {
         setImageWrapMode(img, 'left');
         showImageToolbar(img);
-        if (activeResizeHandle) positionResizeHandle(img, activeResizeHandle);
+        positionAllHandles(img);
+        persistVisualState();
         showToast('Image aligned left', 'info');
       } else if (action === 'align-center') {
         setImageWrapMode(img, 'center');
         showImageToolbar(img);
-        if (activeResizeHandle) positionResizeHandle(img, activeResizeHandle);
+        positionAllHandles(img);
+        persistVisualState();
         showToast('Image centered', 'info');
       } else if (action === 'align-right') {
         setImageWrapMode(img, 'right');
         showImageToolbar(img);
-        if (activeResizeHandle) positionResizeHandle(img, activeResizeHandle);
+        positionAllHandles(img);
+        persistVisualState();
         showToast('Image aligned right', 'info');
       } else if (action === 'crop') {
         openImageCropper(img);
@@ -1269,7 +1612,7 @@
           onConfirm: (newAlt) => {
             if (newAlt !== null && newAlt !== undefined) {
               img.alt = newAlt.trim();
-              window.DocFlow.Editor?.notifyChange?.();
+              persistVisualState();
               showToast('Image description updated', 'info');
             }
           }
@@ -1281,7 +1624,7 @@
           parentDock.remove();
         }
         deselectImage();
-        window.DocFlow.Editor.notifyChange();
+        persistVisualState();
         showToast('Element removed', 'info');
       }
     });
@@ -1484,17 +1827,23 @@
       cctx.drawImage(rawImg, cropRect.x, cropRect.y, cropRect.w, cropRect.h, 0, 0, cropRect.w, cropRect.h);
 
       img.src = croppedCanvas.toDataURL('image/png', 0.92);
-      window.DocFlow.Editor.notifyChange();
+      persistVisualState();
       positionImageToolbar(img, activeImageToolbar);
-      if (activeResizeHandle) positionResizeHandle(img, activeResizeHandle);
+      positionAllHandles(img);
       showToast('Image cropped successfully', 'success');
     };
   }
 
   function attachImageListeners(img) {
-    if (img.dataset.dfImgBound === 'true') return;
-    img.dataset.dfImgBound = 'true';
+    if (!img || boundImages.has(img)) return;
+    boundImages.add(img);
+    if (img.dataset?.dfImgBound) delete img.dataset.dfImgBound;
     img.setAttribute('draggable', img.closest('.pptx-slide-card') ? 'false' : 'true');
+    if (img.closest?.('.doc-flow') && !img.complete) {
+      img.addEventListener('load', () => {
+        window.DocEditor?.repaginate?.();
+      }, { once: true });
+    }
     let suppressClickSelect = false;
 
     img.addEventListener('click', e => {
@@ -1705,38 +2054,92 @@
       }
     });
 
-    // Copy visual elements correctly (Issue 1.c)
+    // Copy / Cut visual elements cleanly without leaking raw HTML/SVG code into text/plain (Capture phase beats container handlers)
     document.addEventListener('copy', e => {
-      if (selectedLine) {
-        e.preventDefault();
-        const clone = selectedLine.cloneNode(true);
-        clone.classList.remove('df-selected-line');
-        const cleanHtml = clone.outerHTML;
-        if (e.clipboardData) {
-          e.clipboardData.setData('text/html', cleanHtml);
-          e.clipboardData.setData('text/plain', cleanHtml);
+      if (e.target?.closest?.('.doc-shape-text-editor, .doc-note-body, .excel-note-body, .doc-note-title')) {
+        const s = window.getSelection();
+        if (s && !s.isCollapsed && s.toString().trim()) {
+          clearCopiedVisual();
+          return;
         }
-        showToast(isNoteElement(selectedLine) ? 'Note copied' : 'Line copied', 'info');
+      }
+      if (copySelectedVisualToClipboard(e.clipboardData, false)) {
+        e.preventDefault();
+        e.stopPropagation();
         return;
       }
-      if (selectedImage) {
-        e.preventDefault();
-        const clone = selectedImage.cloneNode(true);
-        clone.classList.remove('df-selected-image');
-        clone.querySelectorAll?.('.df-img-toolbar, .df-resize-handle, .df-img-move-handle').forEach(h => h.remove());
-        const cleanHtml = clone.outerHTML;
-        if (e.clipboardData) {
-          e.clipboardData.setData('text/html', cleanHtml);
-          e.clipboardData.setData('text/plain', cleanHtml);
+      const s = window.getSelection();
+      if ((s && !s.isCollapsed && s.toString().trim()) || e.target?.closest?.('input, textarea, .excel-spreadsheet-container')) {
+        clearCopiedVisual();
+      }
+    }, true);
+
+    document.addEventListener('cut', e => {
+      if (document.body.classList.contains('reading-mode')) return;
+      if (e.target?.closest?.('.doc-shape-text-editor, .doc-note-body, .excel-note-body, .doc-note-title')) {
+        const s = window.getSelection();
+        if (s && !s.isCollapsed && s.toString().trim()) {
+          clearCopiedVisual();
+          return;
         }
-        showToast('Element copied to clipboard', 'info');
+      }
+      if (copySelectedVisualToClipboard(e.clipboardData, true)) {
+        e.preventDefault();
+        e.stopPropagation();
         return;
       }
-    });
+      const s = window.getSelection();
+      if ((s && !s.isCollapsed && s.toString().trim()) || e.target?.closest?.('input, textarea, .excel-spreadsheet-container')) {
+        clearCopiedVisual();
+      }
+    }, true);
+
+    document.addEventListener('paste', () => {
+      pasteEventObservedSeq++;
+    }, true);
 
     document.addEventListener('keydown', e => {
       if (document.activeElement?.closest?.('.doc-shape-text-editor') || e.target?.closest?.('.doc-shape-text-editor')) {
         return; // Allow typing/backspace inside shape text editor without deleting shape
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
+        const k = (e.key || '').toLowerCase();
+        if ((k === 'c' || k === 'x') && !e.target?.closest?.('input, textarea, select')) {
+          if (k === 'x' && document.body.classList.contains('reading-mode')) return;
+          const activeEl = getVisualElementFromSelection();
+          const s = window.getSelection();
+          const hasTextSel = !!(s && !s.isCollapsed && s.toString().trim());
+          if (activeEl && !hasTextSel) {
+            e.preventDefault();
+            e.stopPropagation();
+            copySelectedVisualToClipboard(null, k === 'x');
+            return;
+          }
+        } else if (k === 'v') {
+          if (document.body.classList.contains('reading-mode') || window.DocFlow?.currentMode !== 'edit') return;
+          if (document.querySelector('.modal-overlay.show') || e.target?.closest?.('input, textarea, select, #findBar')) return;
+          const ae = document.activeElement;
+          if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) return;
+          const seqAtKeydown = pasteEventObservedSeq;
+          const targetHint = e.target;
+          setTimeout(async () => {
+            if (e.defaultPrevented || pasteEventObservedSeq !== seqAtKeydown || isPasting) return;
+            if (document.body.classList.contains('reading-mode') || window.DocFlow?.currentMode !== 'edit') return;
+            const clipRes = window.DocFlow?.readClipboardPayload
+              ? await window.DocFlow.readClipboardPayload()
+              : { rawHtml: '', rawPlain: '', clipAvailable: false };
+            if (e.defaultPrevented || pasteEventObservedSeq !== seqAtKeydown || isPasting) return;
+            const visualHtml = extractCopiedVisualHtml(
+              clipRes.clipAvailable
+                ? { getData: t => (t === 'text/html' ? clipRes.rawHtml : (t === 'text/plain' ? clipRes.rawPlain : '')) }
+                : null
+            );
+            if (!visualHtml) return;
+            isPasting = true;
+            setTimeout(() => { isPasting = false; }, 120);
+            insertVisualCloneAtDestination(visualHtml, targetHint);
+          }, 25);
+        }
       }
       if (selectedImage && (e.key === 'Delete' || e.key === 'Backspace')) {
         if (selectedImage.contains(document.activeElement) && document.activeElement.isContentEditable) {
@@ -1819,6 +2222,8 @@
   }
 
   function attachLineListeners(line) {
+    if (!line || boundLines.has(line)) return;
+    boundLines.add(line);
     line.style.cursor = 'pointer';
     line.addEventListener('click', e => {
       if (e.target.closest('.doc-note-close-btn, .excel-note-close-btn, .doc-note-color-input, .doc-note-hidden-color, .doc-note-hidden-header-color')) {
@@ -2423,10 +2828,12 @@
   }
 
   function attachShapeListeners(shape) {
-    if (shape.dataset.dfShapeBound === 'true') return;
-    shape.dataset.dfShapeBound = 'true';
+    if (!shape || boundShapes.has(shape)) return;
+    boundShapes.add(shape);
+    if (shape.dataset?.dfShapeBound) delete shape.dataset.dfShapeBound;
     shape.setAttribute('draggable', 'false');
     shape.addEventListener('click', e => {
+      e.stopPropagation();
       if (selectedImage !== shape) {
         selectImage(shape);
       } else {
@@ -2889,7 +3296,7 @@
     }
 
     window.DocFlow.Editor?.insertHtmlAtCursor(shapeHtml);
-    window.DocFlow.Editor?.notifyChange();
+    persistVisualState();
 
     setTimeout(() => {
       const el = document.getElementById(shapeId);
@@ -2933,7 +3340,15 @@
     isNoteElement,
     setImageWrapMode,
     optimizeImage,
-    isImageFile
+    isImageFile,
+    copySelectedVisualToClipboard,
+    tryHandleVisualPaste,
+    insertVisualCloneAtDestination,
+    extractCopiedVisualHtml,
+    isPasteEventHandled,
+    markPasteEventHandled,
+    clearCopiedVisual,
+    getCopiedVisual: () => copiedVisualClipboard
   };
 
 })(window);
