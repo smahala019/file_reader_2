@@ -7158,24 +7158,26 @@
     document.addEventListener('touchstart', onMobileMenuTouch, { capture: true, passive: true });
     document.addEventListener('mousedown', onMobileMenuTouch, { capture: true, passive: true });
 
-    // In mobile devices: Header or footer container/buttons must NOT open keyboard automatically (Issue 1)
+    // In mobile devices: Document header or footer container/buttons must NOT open keyboard automatically (Issue 1)
     // Keyboard only opens when user explicitly clicks/focuses inside an editable text area (.doc-header-editable / .doc-footer-editable)
+    // IMPORTANT: Never match generic <header class="topbar">, <footer class="statusbar">, or modal headers/footers here,
+    // otherwise mobile single-tap navigation links (#brandHomeLink) and native file picker triggers (#openBtn) lose user activation.
     const preventHeaderFooterAutoKeyboard = (e) => {
-      const hf = e.target.closest('header, footer, .doc-header-area, .doc-footer-area, .df-page-header, .df-page-footer, .topbar, .statusbar, .modal-header, .modal-footer, #headerFooterModal');
-      if (hf) {
+      const hf = e.target.closest('.doc-header-area, .doc-footer-area, .df-page-header, .df-page-footer, .hf-area, #wordpageApp .page-header, #wordpageApp .page-footer, #headerFooterModal');
+      if (hf && !e.target.closest('.topbar, .statusbar')) {
         const btn = e.target.closest('button, [role="button"], .df-hf-delete-btn, .modal-btn, .modal-close-icon');
-        const isEditable = e.target.closest('.doc-header-editable, .doc-footer-editable, input, textarea, [contenteditable="true"]');
+        const isEditable = e.target.closest('.doc-header-editable, .doc-footer-editable, .hf-area[contenteditable="true"], input, textarea, [contenteditable="true"]');
         if (btn || !isEditable) {
           if (isMobileView() || e.type === 'touchstart') {
             e.stopPropagation();
             if (btn || e.type === 'touchstart' || e.type === 'pointerdown') {
               e.preventDefault();
             }
-            if (document.activeElement && (document.activeElement.isContentEditable || document.activeElement.closest?.('#editor, [contenteditable="true"]'))) {
+            if (document.activeElement && (document.activeElement.isContentEditable || document.activeElement.closest?.('#editor, #wordpageApp, [contenteditable="true"]'))) {
               try { document.activeElement.blur(); } catch (_) {}
             }
             if (btn && typeof btn.click === 'function' && (e.type === 'touchstart' || e.type === 'pointerdown')) {
-              // Trigger button action cleanly without focusing editor or keyboard
+              // Trigger header/footer action cleanly without focusing editor or keyboard
               setTimeout(() => {
                 try { btn.click(); } catch (_) {}
               }, 10);

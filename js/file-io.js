@@ -329,7 +329,10 @@
           await window.DocFlow.PdfStore.set(name, arrayBuffer);
           await window.DocFlow.PdfStore.set('tab-' + tab.id, arrayBuffer);
         }
-        await window.DocFlow.PDF.loadPdfTab(tab);
+        window.DocFlow.UI.Tabs.activateTab(tab);
+        if (tab._loadPromise) {
+          await tab._loadPromise;
+        }
         window.DocFlow.UI.Tabs.render();
         window.DocFlow.UI.Tabs.save();
         if (window.DocFlow?.Recent) {

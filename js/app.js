@@ -903,7 +903,6 @@
           if (data) {
             const tab = window.DocFlow.UI.Tabs.create(item.name, '', 'PDF', 'pdf');
             tab.pdfData = data;
-            window.DocFlow.PDF?.loadPdfTab?.(tab);
             window.DocFlow.UI.Tabs.activateTab(tab);
             showToast(`Reopened PDF "${item.name}"`, 'success');
           } else {
@@ -1275,7 +1274,22 @@
     const lineInfoWrap = $('#lineInfoWrap');
     const modifiedDot = $('#modifiedDot');
 
+    if (mode === 'view') {
+      document.body.classList.remove('slide-deck-mode', 'docx-mode', 'is-excel-or-ppt-file');
+      const pptSidebar = $('#pptxSlideSidebar');
+      if (pptSidebar) pptSidebar.style.display = 'none';
+      $('#editorWrap')?.classList.remove('is-excel-mode');
+      $('#editor')?.classList.remove('excel-view-mode', 'is-pptx-deck');
+    }
+
     if (mode === 'empty') {
+      if (document.activeElement && (document.activeElement.isContentEditable || document.activeElement.closest?.('#editor, #wordpageApp, [contenteditable="true"]'))) {
+        try { document.activeElement.blur(); } catch (_) { }
+      }
+      $('#saveDropdown')?.classList.remove('show');
+      $('#ribbonSaveDropdown')?.classList.remove('show');
+      window.DocFlow.UI?.closeAllPopovers?.();
+      document.body.classList.remove('reading-mode');
       $('#tabBar')?.classList.remove('visible');
       document.body.classList.remove('slide-deck-mode', 'docx-mode');
       const pptSidebar = $('#pptxSlideSidebar');
@@ -10887,22 +10901,6 @@
           c.style.setProperty('background-color', e.target.value, 'important');
         });
         window.DocFlow.Editor?.notifyChange();
-      }
-      restoreCellFocus(cell);
-    });
-
-    $('#excelCellFillInput')?.addEventListener('change', e => {
-      if (!requireExcelExtensionAction()) return;
-      const cell = getActiveTableCell();
-      const table = cell ? cell.closest('.excel-grid-table, table') : document.querySelector('.excel-grid-table');
-      if (table && (cell || table.querySelector('td.excel-cell-selected'))) {
-        const selected = Array.from(table.querySelectorAll('td.excel-cell-selected'));
-        const targets = selected.length > 0 ? selected : (cell ? [cell] : []);
-        targets.forEach(c => {
-          c.dataset.customFill = 'true';
-          c.style.setProperty('background-color', e.target.value, 'important');
-        });
-        window.DocFlow.Editor?.notifyChange();
         showToast('Cell fill color applied', 'success');
       } else {
         showToast('Click inside a spreadsheet cell first to apply fill', 'info');
@@ -14274,6 +14272,10 @@
     // Issue 1: Brand Home anchor link reliably returns to the main home dashboard
     $('#brandHomeLink')?.addEventListener('click', (e) => {
       e.preventDefault();
+      if (document.activeElement && (document.activeElement.isContentEditable || document.activeElement.closest?.('#editor, #wordpageApp, [contenteditable="true"]'))) {
+        try { document.activeElement.blur(); } catch (_) { }
+      }
+      $$('.modal-overlay.show').forEach(m => closeModal(m));
       if (window.DocFlow?.UI?.Tabs) {
         window.DocFlow.UI.Tabs.saveCurrent();
         window.DocFlow.UI.Tabs.activeId = null;

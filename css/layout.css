@@ -2312,6 +2312,54 @@ html, body {
   }
 }
 
+/* Universal mobile/touch topbar single-tap reliability & comfortable hit targets */
+@media (max-width: 768px), (hover: none) and (pointer: coarse) {
+  header.topbar {
+    position: relative;
+    z-index: 20;
+  }
+  header.topbar .topbar-brand {
+    position: relative;
+    z-index: 4;
+    flex-shrink: 0;
+  }
+  header.topbar #brandHomeLink,
+  header.topbar .topbar-brand-link {
+    display: inline-flex !important;
+    align-items: center !important;
+    gap: 6px !important;
+    min-height: 36px !important;
+    padding: 4px 6px !important;
+    margin: 0 !important;
+    touch-action: manipulation !important;
+    -webkit-tap-highlight-color: transparent !important;
+    user-select: none !important;
+    cursor: pointer !important;
+  }
+  header.topbar .topbar-filename {
+    pointer-events: none;
+    z-index: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  header.topbar .topbar-actions {
+    position: relative;
+    z-index: 4;
+    flex-shrink: 0;
+  }
+  header.topbar #openBtn,
+  header.topbar #newBtn {
+    min-width: 34px;
+    min-height: 34px;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    cursor: pointer;
+    position: relative;
+    z-index: 4;
+  }
+}
+
 /* --- 2. Mobile: 375px – 424px --- */
 @media (min-width: 375px) and (max-width: 424px) {
   .topbar {
