@@ -730,6 +730,7 @@
       applyLayoutSettings(tab.layoutSettings);
     }
     const docKey = tab ? (tab.name || tab.id) : '__global_layout__';
+    const isImportedDoc = !!(tab && (tab.docxSettings?.hasExactMargins || tab.layoutSettings?.preserveImportedLayout));
     LayoutStore.getAll(docKey).then(saved => {
       if (saved && Object.keys(saved).length > 0) {
         if (tab) {
@@ -738,7 +739,7 @@
         } else {
           applyLayoutSettings(saved);
         }
-      } else {
+      } else if (!isImportedDoc) {
         LayoutStore.getAll('__global_layout__').then(glob => {
           if (glob && Object.keys(glob).length > 0) {
             if (tab) {
@@ -819,6 +820,8 @@
         mode: doc.mode || (isPdf ? 'view' : 'edit'),
         content: doc.content || '<p><br></p>',
         size: calcSize,
+        docxSettings: doc.docxSettings || null,
+        layoutSettings: doc.layoutSettings || null,
         createdAt: doc.createdAt || doc.createdDate || Date.now(),
         timestamp: Date.now()
       };
@@ -974,7 +977,13 @@
 
       // Reopen with exact saved data without conflict
       const tab = window.DocFlow.UI.Tabs.create(item.name, item.content, item.type || 'DOC', 'edit');
+      if (item.docxSettings) tab.docxSettings = Object.assign({}, item.docxSettings);
+      if (item.layoutSettings) tab.layoutSettings = Object.assign({}, item.layoutSettings);
       window.DocFlow.UI.Tabs.activateTab(tab);
+      if (item.layoutSettings?.pageColor) {
+        document.getElementById('wordpageApp')?.style.setProperty('--docx-page-bg', item.layoutSettings.pageColor);
+        window.DocFlow?.syncPrintPageStyle?.();
+      }
       showToast(`Reopened "${item.name}"`, 'success');
     },
 

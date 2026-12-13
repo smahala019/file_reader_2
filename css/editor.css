@@ -407,12 +407,14 @@
   max-width: 100%;
 }
 
-/* 1. In-Line Alignment & Text Flow (Word-style natural inline flow) */
+/* 1. In-Line Alignment & Text Flow (Word-style natural multi-image row wrapping) */
 .editor-page img[data-wrap="inline"],
 .editor-page img[data-align="inline"],
 .pptx-slide-card img[data-wrap="inline"],
 .slide-content-box img[data-wrap="inline"],
 #editor img[data-wrap="inline"],
+#wordpageApp .doc-flow img[data-wrap="inline"],
+#wordpageApp .doc-flow img[data-align="inline"],
 .doc-shape-container[data-wrap="inline"],
 .doc-shape-container[data-align="inline"],
 .doc-chart-container[data-wrap="inline"],
@@ -423,7 +425,37 @@
   float: none !important;
   clear: none !important;
   vertical-align: middle;
-  margin: 4px 8px 4px 0 !important;
+  margin: 2px 6px 2px 0 !important;
+}
+
+/* Word-style Text Layering: Keep document text cleanly clickable & visible in front of behind-text elements */
+.editor-page > p,
+.editor-page > h1,
+.editor-page > h2,
+.editor-page > h3,
+.editor-page > h4,
+.editor-page > h5,
+.editor-page > h6,
+.editor-page > ul,
+.editor-page > ol,
+.editor-page > blockquote,
+#wordpageApp .doc-flow > p,
+#wordpageApp .doc-flow > h1,
+#wordpageApp .doc-flow > h2,
+#wordpageApp .doc-flow > h3,
+#wordpageApp .doc-flow > h4,
+#wordpageApp .doc-flow > h5,
+#wordpageApp .doc-flow > h6,
+#wordpageApp .doc-flow > ul,
+#wordpageApp .doc-flow > ol,
+#wordpageApp .doc-flow > blockquote {
+  position: relative;
+  z-index: 2;
+}
+
+.editor-page img[data-wrap="inline"],
+#wordpageApp .doc-flow img[data-wrap="inline"] {
+  max-width: 100%;
 }
 
 .editor-page table[data-wrap="inline"],
@@ -531,8 +563,9 @@
   clear: both !important;
 }
 
-/* 5. Text Wrapping: Behind Text */
+/* 5. Text Wrapping: Behind Text (Text sits freely in front / center over element) */
 .editor-page img[data-wrap="behind"],
+#wordpageApp .doc-flow img[data-wrap="behind"],
 .pptx-slide-card img[data-wrap="behind"],
 .slide-content-box img[data-wrap="behind"],
 #editor img[data-wrap="behind"],
@@ -540,31 +573,34 @@
 .doc-chart-container[data-wrap="behind"],
 .doc-interactive-note[data-wrap="behind"],
 .onenote-sticky-note[data-wrap="behind"] {
-  position: relative !important;
-  z-index: 0 !important;
-  opacity: 0.88;
+  position: absolute !important;
+  z-index: 1 !important;
+  opacity: 0.9;
   float: none !important;
   clear: none !important;
-  display: inline-block !important;
-  filter: contrast(0.92);
+  display: block !important;
+  margin: 0 !important;
   pointer-events: auto;
+  cursor: move;
 }
 
 .editor-page table[data-wrap="behind"],
+#wordpageApp .doc-flow table[data-wrap="behind"],
 .doc-table[data-wrap="behind"],
 .pptx-slide-card table[data-wrap="behind"],
 #editor table[data-wrap="behind"] {
-  position: relative !important;
-  z-index: 0 !important;
-  opacity: 0.88;
+  position: absolute !important;
+  z-index: 1 !important;
+  opacity: 0.9;
   float: none !important;
   clear: none !important;
-  display: inline-table !important;
-  filter: contrast(0.92);
+  display: table !important;
+  margin: 0 !important;
 }
 
-/* 6. Text Wrapping: In Front of Text */
+/* 6. Text Wrapping: In Front of Text & Free Positioning Anywhere */
 .editor-page img[data-wrap="front"],
+#wordpageApp .doc-flow img[data-wrap="front"],
 .pptx-slide-card img[data-wrap="front"],
 .slide-content-box img[data-wrap="front"],
 #editor img[data-wrap="front"],
@@ -572,23 +608,42 @@
 .doc-chart-container[data-wrap="front"],
 .doc-interactive-note[data-wrap="front"],
 .onenote-sticky-note[data-wrap="front"] {
-  position: relative !important;
-  z-index: 40 !important;
+  position: absolute !important;
+  z-index: 30 !important;
   float: none !important;
   clear: none !important;
-  display: inline-block !important;
+  display: block !important;
+  margin: 0 !important;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+  cursor: move;
+}
+
+.editor-page img[data-wrap="free"],
+#wordpageApp .doc-flow img[data-wrap="free"],
+.doc-shape-container[data-wrap="free"],
+.doc-chart-container[data-wrap="free"],
+.doc-interactive-note[data-wrap="free"],
+.onenote-sticky-note[data-wrap="free"] {
+  position: absolute !important;
+  z-index: 15 !important;
+  float: none !important;
+  clear: none !important;
+  display: block !important;
+  margin: 0 !important;
+  cursor: move;
 }
 
 .editor-page table[data-wrap="front"],
+#wordpageApp .doc-flow table[data-wrap="front"],
 .doc-table[data-wrap="front"],
 .pptx-slide-card table[data-wrap="front"],
 #editor table[data-wrap="front"] {
-  position: relative !important;
-  z-index: 40 !important;
+  position: absolute !important;
+  z-index: 30 !important;
   float: none !important;
   clear: none !important;
-  display: inline-table !important;
+  display: table !important;
+  margin: 0 !important;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
 }
 
@@ -5056,6 +5111,17 @@ tr.excel-page-break-bottom td {
 .doc-shape-container {
   position: relative;
 }
+.doc-shape-container.doc-img-text-box > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  margin: 0 !important;
+  pointer-events: none;
+}
+.doc-shape-container.doc-img-text-box .doc-shape-text-editor {
+  text-shadow: 0 1px 3px rgba(255, 255, 255, 0.85), 0 0 8px rgba(255, 255, 255, 0.75);
+}
 .doc-shape-text-editor {
   position: absolute;
   inset: 0;
@@ -5339,6 +5405,26 @@ tr.excel-page-break-bottom td {
   bottom: calc(var(--footer-h, 46px) + var(--docx-margin-bottom, 12px)) !important;
   left: var(--docx-margin-left, var(--page-padding, 72px)) !important;
   right: var(--docx-margin-right, var(--page-padding, 72px)) !important;
+}
+#wordpageApp.has-exact-margins:not(.hf-header-visible) .page-body {
+  top: var(--docx-margin-top, 6mm) !important;
+}
+#wordpageApp.has-exact-margins:not(.hf-footer-visible) .page-body {
+  bottom: var(--docx-margin-bottom, 24mm) !important;
+}
+#wordpageApp.has-exact-margins.hf-header-visible .page-body {
+  top: max(var(--header-h, 15mm), var(--docx-margin-top, 15mm)) !important;
+}
+#wordpageApp.has-exact-margins.hf-footer-visible .page-body {
+  bottom: max(var(--footer-h, 15mm), var(--docx-margin-bottom, 15mm)) !important;
+}
+#wordpageApp.docx-imported-layout .doc-flow p {
+  margin-top: 0;
+  margin-bottom: var(--docx-default-para-mb, 0pt);
+}
+#wordpageApp.docx-imported-layout .doc-flow table {
+  margin-top: 0;
+  margin-bottom: 6pt;
 }
 
 #wordpageApp.para-spacing-tight .doc-flow {

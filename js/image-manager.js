@@ -174,7 +174,7 @@
     img.style.height = 'auto';
     img.style.display = 'inline-block';
     img.style.verticalAlign = 'middle';
-    img.style.margin = '4px 8px 4px 0';
+    img.style.margin = '2px 6px 2px 0';
     img.setAttribute('draggable', 'true');
     img.dataset.wrap = 'inline';
     img.dataset.align = 'inline';
@@ -955,25 +955,139 @@
   let activeResizeHandles = [];
   let activeMoveHandle = null;
 
+  function wrapImageWithCenterText(img) {
+    if (!img || !img.parentElement) return img;
+    if (img.classList?.contains('doc-shape-container')) {
+      addOrEditTextInShape(img);
+      return img;
+    }
+    const rect = img.getBoundingClientRect();
+    const w = Math.max(80, Math.round(rect.width || parseFloat(img.style.width) || img.naturalWidth || 220));
+    const h = Math.max(60, Math.round(rect.height || parseFloat(img.style.height) || img.naturalHeight || Math.round(w * 0.65)));
+    const box = document.createElement('div');
+    box.className = 'doc-shape-container doc-img-text-box';
+    box.id = 'imgbox_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+    box.setAttribute('contenteditable', 'false');
+    box.dataset.wrap = img.dataset.wrap || img.dataset.align || 'inline';
+    box.dataset.align = box.dataset.wrap;
+    if (img.dataset.rotation) {
+      box.dataset.rotation = img.dataset.rotation;
+      box.style.transform = `rotate(${img.dataset.rotation}deg)`;
+    }
+    box.style.width = w + 'px';
+    box.style.height = h + 'px';
+    box.style.position = img.style.position === 'absolute' ? 'absolute' : 'relative';
+    if (box.style.position === 'absolute') {
+      box.style.left = img.style.left || '20px';
+      box.style.top = img.style.top || '20px';
+      box.style.zIndex = img.style.zIndex || '15';
+    } else {
+      box.style.display = 'inline-block';
+      box.style.verticalAlign = 'middle';
+    }
+    img.parentNode.insertBefore(box, img);
+    img.style.width = '100%';
+    img.style.height = '100%';
+    img.style.margin = '0';
+    img.style.position = 'static';
+    img.style.float = 'none';
+    img.style.left = '';
+    img.style.top = '';
+    delete img.dataset.wrap;
+    delete img.dataset.align;
+    box.appendChild(img);
+    attachShapeListeners(box);
+    selectImage(box);
+    addOrEditTextInShape(box);
+    persistVisualState();
+    return box;
+  }
+
   function setImageWrapMode(targetImg, mode) {
     if (!targetImg) return;
+    const isTable = targetImg.tagName === 'TABLE';
+    const docHost = targetImg.closest('.doc-flow, .editor-page, .pptx-slide-card') || getImgDocContainer();
+
+    if (mode === 'behind' || mode === 'front' || mode === 'free') {
+      if (getComputedStyle(targetImg).position !== 'absolute' && docHost) {
+        const hostRect = docHost.getBoundingClientRect();
+        const elRect = targetImg.getBoundingClientRect();
+        if (elRect.width > 10 && (!targetImg.style.width || targetImg.style.width === 'auto' || targetImg.style.width.endsWith('%'))) {
+          targetImg.style.width = Math.round(elRect.width) + 'px';
+        }
+        const computedLeft = Math.max(0, Math.round(elRect.left - hostRect.left));
+        const computedTop = Math.max(0, Math.round(elRect.top - hostRect.top));
+        if (targetImg.parentElement && targetImg.parentElement !== docHost && targetImg.parentElement.tagName === 'P') {
+          const hostP = targetImg.parentElement;
+          docHost.appendChild(targetImg);
+          if (!hostP.textContent.replace(/[\u200B\s]/g, '') && !hostP.querySelector('img, svg, table, .doc-shape-container')) {
+            hostP.remove();
+          }
+        }
+        targetImg.style.left = computedLeft + 'px';
+        targetImg.style.top = computedTop + 'px';
+      }
+      targetImg.dataset.wrap = mode;
+      targetImg.dataset.align = mode;
+      targetImg.style.position = 'absolute';
+      targetImg.style.display = isTable ? 'table' : 'block';
+      targetImg.style.float = 'none';
+      targetImg.style.clear = 'none';
+      targetImg.style.margin = '0';
+      if (mode === 'behind') {
+        targetImg.style.zIndex = '1';
+        targetImg.style.opacity = '0.9';
+        targetImg.setAttribute('draggable', 'false');
+      } else if (mode === 'front') {
+        targetImg.style.zIndex = '30';
+        targetImg.style.opacity = '';
+        targetImg.setAttribute('draggable', 'false');
+      } else {
+        targetImg.style.zIndex = '15';
+        targetImg.style.opacity = '';
+        targetImg.setAttribute('draggable', 'false');
+      }
+      targetImg.style.cursor = 'move';
+      if (isDocxMode()) window.DocEditor?.repaginate?.();
+      window.DocFlow.Editor?.notifyChange();
+      return;
+    }
+
+    // Returning from absolute free/front/behind back into flow layout
+    if (getComputedStyle(targetImg).position === 'absolute') {
+      targetImg.style.left = '';
+      targetImg.style.top = '';
+      if (mode === 'inline' && docHost && targetImg.parentElement === docHost && !isTable) {
+        const p = document.createElement('p');
+        docHost.insertBefore(p, targetImg);
+        p.appendChild(targetImg);
+      }
+    }
+
     targetImg.dataset.wrap = mode;
     targetImg.dataset.align = mode;
-    const isTable = targetImg.tagName === 'TABLE';
+    if (targetImg.tagName === 'IMG' && !targetImg.closest('.pptx-slide-card')) {
+      targetImg.setAttribute('draggable', 'true');
+    }
+    targetImg.style.cursor = 'pointer';
 
     if (mode === 'center') {
       targetImg.style.display = isTable ? 'table' : 'block';
-      targetImg.style.marginLeft = 'auto';
-      targetImg.style.marginRight = 'auto';
+      targetImg.style.position = 'relative';
+      targetImg.style.zIndex = '';
+      targetImg.style.opacity = '';
+      targetImg.style.margin = '8px auto';
       targetImg.style.float = 'none';
       targetImg.style.clear = 'both';
-      if (targetImg.parentElement && (targetImg.parentElement.tagName === 'P' || targetImg.parentElement.tagName === 'DIV')) {
+      if (targetImg.parentElement && (targetImg.parentElement.tagName === 'P' || targetImg.parentElement.tagName === 'DIV') && !targetImg.parentElement.classList.contains('doc-flow') && !targetImg.parentElement.classList.contains('editor-page')) {
         targetImg.parentElement.style.textAlign = 'center';
       }
     } else if (mode === 'left') {
       targetImg.style.display = isTable ? 'inline-table' : 'inline-block';
-      targetImg.style.marginLeft = '0';
-      targetImg.style.marginRight = '16px';
+      targetImg.style.position = 'relative';
+      targetImg.style.zIndex = '';
+      targetImg.style.opacity = '';
+      targetImg.style.margin = '4px 14px 8px 0';
       targetImg.style.float = 'left';
       targetImg.style.clear = 'none';
       if (targetImg.parentElement && targetImg.parentElement.tagName === 'P') {
@@ -981,41 +1095,26 @@
       }
     } else if (mode === 'right') {
       targetImg.style.display = isTable ? 'inline-table' : 'inline-block';
-      targetImg.style.marginLeft = '16px';
-      targetImg.style.marginRight = '0';
+      targetImg.style.position = 'relative';
+      targetImg.style.zIndex = '';
+      targetImg.style.opacity = '';
+      targetImg.style.margin = '4px 0 8px 14px';
       targetImg.style.float = 'right';
       targetImg.style.clear = 'none';
       if (targetImg.parentElement && targetImg.parentElement.tagName === 'P') {
         targetImg.parentElement.style.textAlign = '';
       }
-    } else if (mode === 'behind') {
-      targetImg.style.display = isTable ? 'inline-table' : 'inline-block';
-      targetImg.style.position = 'relative';
-      targetImg.style.zIndex = '0';
-      targetImg.style.opacity = '0.88';
-      targetImg.style.marginLeft = '';
-      targetImg.style.marginRight = '8px';
-      targetImg.style.float = 'none';
-      targetImg.style.clear = 'none';
-    } else if (mode === 'front') {
-      targetImg.style.display = isTable ? 'inline-table' : 'inline-block';
-      targetImg.style.position = 'relative';
-      targetImg.style.zIndex = '40';
-      targetImg.style.marginLeft = '';
-      targetImg.style.marginRight = '8px';
-      targetImg.style.float = 'none';
-      targetImg.style.clear = 'none';
     } else {
       targetImg.style.display = isTable ? 'inline-table' : 'inline-block';
       targetImg.style.position = 'relative';
       targetImg.style.zIndex = '';
       targetImg.style.opacity = '';
-      targetImg.style.marginLeft = '';
-      targetImg.style.marginRight = '8px';
+      targetImg.style.margin = '2px 6px 2px 0';
       targetImg.style.float = 'none';
       targetImg.style.clear = 'none';
       targetImg.style.verticalAlign = isTable ? 'top' : 'middle';
     }
+    if (isDocxMode()) window.DocEditor?.repaginate?.();
     window.DocFlow.Editor?.notifyChange();
   }
 
@@ -1063,9 +1162,10 @@
       let startX = 0, startY = 0, startWidth = 0, startHeight = 0;
 
       const onMouseMove = e => {
-        const clientX = e.clientX || (e.touches && e.touches[0].clientX);
-        const clientY = e.clientY || (e.touches && e.touches[0].clientY);
-        if (!clientX) return;
+        if (e.cancelable) e.preventDefault();
+        const clientX = e.clientX ?? (e.touches && e.touches[0] ? e.touches[0].clientX : null);
+        const clientY = e.clientY ?? (e.touches && e.touches[0] ? e.touches[0].clientY : null);
+        if (clientX == null || clientY == null) return;
 
         const dx = clientX - startX;
         const dy = clientY - startY;
@@ -1131,14 +1231,15 @@
       });
 
       handle.addEventListener('touchstart', e => {
+        if (e.cancelable) e.preventDefault();
         e.stopPropagation();
         startX = e.touches[0].clientX;
         startY = e.touches[0].clientY;
         startWidth = img.offsetWidth;
         startHeight = img.offsetHeight;
-        document.addEventListener('touchmove', onMouseMove, { passive: true });
+        document.addEventListener('touchmove', onMouseMove, { passive: false });
         document.addEventListener('touchend', onMouseUp);
-      });
+      }, { passive: false });
     });
 
     // 2. Four-Way Move Handle (Drag to Reposition anywhere in document)
@@ -1152,6 +1253,7 @@
     let isMoving = false;
     let ghostIndicator = null;
     let pptMoveState = null;
+    let freeMoveState = null;
 
     const getImgMoveCoords = (e) => ({
       clientX: e.clientX ?? (e.touches?.[0]?.clientX ?? e.changedTouches?.[0]?.clientX),
@@ -1162,6 +1264,7 @@
       isMoving = true;
       moveHandle.style.pointerEvents = 'none';
       const slideCard = img.closest('.pptx-slide-card');
+      const isFreeAbs = ['behind', 'front', 'free'].includes(img.dataset?.wrap || '') || getComputedStyle(img).position === 'absolute';
       if (slideCard) {
         const cRect = slideCard.getBoundingClientRect();
         const iRect = img.getBoundingClientRect();
@@ -1181,13 +1284,30 @@
           startLeft: parseFloat(img.style.left) || 0,
           startTop: parseFloat(img.style.top) || 0
         };
+        freeMoveState = null;
+      } else if (isFreeAbs) {
+        const host = img.closest('.doc-flow, .editor-page') || getImgDocContainer();
+        const iRect = img.getBoundingClientRect();
+        if (host && getComputedStyle(img).position !== 'absolute') {
+          setImageWrapMode(img, img.dataset?.wrap || 'free');
+        }
+        freeMoveState = {
+          host,
+          startX: clientX || iRect.left,
+          startY: clientY || iRect.top,
+          startLeft: parseFloat(img.style.left) || 0,
+          startTop: parseFloat(img.style.top) || 0
+        };
+        pptMoveState = null;
       } else {
         pptMoveState = null;
+        freeMoveState = null;
       }
     };
 
     const onDragMove = e => {
       if (!isMoving) return;
+      if (e.cancelable) e.preventDefault();
       const { clientX, clientY } = getImgMoveCoords(e);
       if (clientX == null || clientY == null) return;
 
@@ -1200,6 +1320,16 @@
           img.style.left = Math.round(nextLeft) + 'px';
           img.style.top = Math.round(nextTop) + 'px';
         }
+        positionAllHandles(img);
+        if (activeImageToolbar) positionImageToolbar(img, activeImageToolbar);
+        return;
+      }
+
+      if (freeMoveState) {
+        const nextLeft = freeMoveState.startLeft + (clientX - freeMoveState.startX);
+        const nextTop = freeMoveState.startTop + (clientY - freeMoveState.startY);
+        img.style.left = Math.max(-20, Math.round(nextLeft)) + 'px';
+        img.style.top = Math.max(-10, Math.round(nextTop)) + 'px';
         positionAllHandles(img);
         if (activeImageToolbar) positionImageToolbar(img, activeImageToolbar);
         return;
@@ -1255,6 +1385,16 @@
       document.removeEventListener('touchend', onDragEnd);
 
       const { clientX, clientY } = getImgMoveCoords(e);
+
+      if (freeMoveState) {
+        freeMoveState = null;
+        positionAllHandles(img);
+        if (activeImageToolbar) positionImageToolbar(img, activeImageToolbar);
+        persistVisualState();
+        window.DocFlow.Editor?.saveSnapshot?.(true);
+        showToast('Element positioned freely', 'success');
+        return;
+      }
 
       if (pptMoveState && pptMoveState.slideCard) {
         pptMoveState = null;
@@ -1336,12 +1476,13 @@
     });
 
     moveHandle.addEventListener('touchstart', e => {
+      if (e.cancelable) e.preventDefault();
       e.stopPropagation();
       const t = e.touches && e.touches[0];
       startImgMove(t ? t.clientX : 0, t ? t.clientY : 0);
-      document.addEventListener('touchmove', onDragMove, { passive: true });
+      document.addEventListener('touchmove', onDragMove, { passive: false });
       document.addEventListener('touchend', onDragEnd);
-    });
+    }, { passive: false });
 
     positionAllHandles(img);
   }
@@ -1462,18 +1603,21 @@
     if (activeImageToolbar) activeImageToolbar.remove();
 
     const isShape = !!(img && img.classList && img.classList.contains('doc-shape-container'));
+    const isImgOrShape = img.tagName === 'IMG' || isShape;
     const currentWrap = img.dataset.wrap || img.dataset.align || 'inline';
     const currentWidth = img.style.width || '';
 
     const toolbar = document.createElement('div');
     toolbar.className = 'df-img-toolbar';
     toolbar.innerHTML = `
-      ${isShape ? '<button class="df-img-btn" data-action="shape-text" title="Add / Edit Text in Shape" style="font-weight:700;color:var(--accent,#0284c7);"><i class="fas fa-font"></i> Text</button><div class="df-img-sep"></div>' : ''}
+      ${isImgOrShape ? '<button class="df-img-btn" data-action="shape-text" title="Type / Center Text on Element" style="font-weight:700;color:var(--accent,#0284c7);"><i class="fas fa-font"></i> Center Text</button><div class="df-img-sep"></div>' : ''}
       <button class="df-img-btn" data-action="write-after" title="Write / Type text after this element" style="font-weight:600;color:var(--accent,#0284c7);"><i class="fas fa-paragraph"></i> Write After</button>
       <div class="df-img-sep"></div>
       <select class="df-img-select" id="dfImgSizeSelect" title="Image Size">
-        <option value="25%" ${currentWidth === '25%' ? 'selected' : ''}>25% Size</option>
-        <option value="50%" ${currentWidth === '50%' ? 'selected' : ''}>50% Size</option>
+        <option value="20%" ${currentWidth === '20%' ? 'selected' : ''}>20% (5/row)</option>
+        <option value="25%" ${currentWidth === '25%' ? 'selected' : ''}>25% (4/row)</option>
+        <option value="33%" ${currentWidth === '33%' ? 'selected' : ''}>33% (3/row)</option>
+        <option value="50%" ${currentWidth === '50%' ? 'selected' : ''}>50% (2/row)</option>
         <option value="75%" ${currentWidth === '75%' ? 'selected' : ''}>75% Size</option>
         <option value="100%" ${currentWidth === '100%' ? 'selected' : ''}>100% Full</option>
         <option value="auto" ${(!currentWidth || currentWidth === 'auto') ? 'selected' : ''}>Original Size</option>
@@ -1484,12 +1628,13 @@
       <button class="df-img-btn ${currentWrap === 'right' ? 'active' : ''}" data-action="align-right" title="Align Right"><i class="fas fa-align-right"></i></button>
       <div class="df-img-sep"></div>
       <select class="df-img-select" id="dfImgWrapSelect" title="Text Wrapping">
-        <option value="inline" ${currentWrap === 'inline' ? 'selected' : ''}>In Line</option>
+        <option value="inline" ${currentWrap === 'inline' ? 'selected' : ''}>In Line (Row)</option>
         <option value="left" ${currentWrap === 'left' ? 'selected' : ''}>Wrap Left</option>
         <option value="right" ${currentWrap === 'right' ? 'selected' : ''}>Wrap Right</option>
-        <option value="center" ${currentWrap === 'center' ? 'selected' : ''}>Center</option>
+        <option value="center" ${currentWrap === 'center' ? 'selected' : ''}>Top & Bottom</option>
         <option value="behind" ${currentWrap === 'behind' ? 'selected' : ''}>Behind Text</option>
-        <option value="front" ${currentWrap === 'front' ? 'selected' : ''}>In Front</option>
+        <option value="front" ${currentWrap === 'front' ? 'selected' : ''}>In Front of Text</option>
+        <option value="free" ${currentWrap === 'free' ? 'selected' : ''}>Free Position</option>
       </select>
       <div class="df-img-sep"></div>
       <select class="df-img-select" id="dfImgShadowSelect" title="Shape/Icon Shadow">
@@ -1570,7 +1715,7 @@
         window.DocFlow.Editor?.writeAfterElement?.(img);
         return;
       } else if (action === 'shape-text') {
-        addOrEditTextInShape(img);
+        wrapImageWithCenterText(img);
       } else if (action === 'rotate-ccw' || action === 'rotate-cw') {
         const curRot = parseFloat(img.dataset.rotation || '0') || 0;
         const delta = action === 'rotate-cw' ? 90 : -90;
@@ -1855,15 +2000,19 @@
       selectImage(img);
     });
 
-    // Direct drag inside PPT slide cards (avoids browser ghost drag & inserts cleanly)
-    img.addEventListener('mousedown', e => {
+    // Direct drag inside PPT slide cards OR free/behind/front elements in DOCX/Rich Editor
+    const onImgDirectStart = (e) => {
+      if (e.detail >= 2) return;
       const slideCard = img.closest('.pptx-slide-card');
-      if (!slideCard || e.detail >= 2) return;
-      e.preventDefault();
+      const isFreeDocEl = !slideCard && (['behind', 'front', 'free'].includes(img.dataset?.wrap || '') || getComputedStyle(img).position === 'absolute');
+      if (!slideCard && !isFreeDocEl) return;
+      if (e.cancelable) e.preventDefault();
       e.stopPropagation();
       selectImage(img);
 
-      const cRect = slideCard.getBoundingClientRect();
+      const host = slideCard || img.closest('.doc-flow, .editor-page') || getImgDocContainer();
+      if (!host) return;
+      const cRect = host.getBoundingClientRect();
       const iRect = img.getBoundingClientRect();
       if (getComputedStyle(img).position !== 'absolute') {
         if (!img.style.width || img.style.width === '100%') {
@@ -1875,18 +2024,21 @@
         img.style.margin = '0';
       }
 
-      const startX = e.clientX;
-      const startY = e.clientY;
+      const pt = e.touches && e.touches[0] ? e.touches[0] : e;
+      const startX = pt.clientX;
+      const startY = pt.clientY;
       const startLeft = parseFloat(img.style.left) || 0;
       const startTop = parseFloat(img.style.top) || 0;
       let moved = false;
 
       const onMove = mv => {
-        const dx = mv.clientX - startX;
-        const dy = mv.clientY - startY;
+        const mpt = mv.touches && mv.touches[0] ? mv.touches[0] : mv;
+        const dx = mpt.clientX - startX;
+        const dy = mpt.clientY - startY;
         if (!moved && Math.abs(dx) < 3 && Math.abs(dy) < 3) return;
+        if (mv.cancelable) mv.preventDefault();
         moved = true;
-        if (window.DocFlow?.dragPptSlideElementTo) {
+        if (slideCard && window.DocFlow?.dragPptSlideElementTo) {
           window.DocFlow.dragPptSlideElementTo(slideCard, img, startLeft + dx, startTop + dy);
         } else {
           img.style.left = Math.round(startLeft + dx) + 'px';
@@ -1899,6 +2051,8 @@
       const onUp = () => {
         document.removeEventListener('mousemove', onMove);
         document.removeEventListener('mouseup', onUp);
+        document.removeEventListener('touchmove', onMove);
+        document.removeEventListener('touchend', onUp);
         if (moved) {
           suppressClickSelect = true;
           positionAllHandles(img);
@@ -1910,7 +2064,11 @@
 
       document.addEventListener('mousemove', onMove);
       document.addEventListener('mouseup', onUp);
-    });
+      document.addEventListener('touchmove', onMove, { passive: false });
+      document.addEventListener('touchend', onUp);
+    };
+    img.addEventListener('mousedown', onImgDirectStart);
+    img.addEventListener('touchstart', onImgDirectStart, { passive: false });
 
     img.addEventListener('dragstart', e => {
       if (img.closest('.pptx-slide-card')) {
@@ -2866,7 +3024,8 @@
       const pptSlideCard = shape.closest('.pptx-slide-card');
       const inExcel = !!(excelContainer && excelContainer.contains(shape));
       const inPpt = !!pptSlideCard;
-      if (!inExcel && !inPpt) return;
+      const isFreeDocShape = !inExcel && !inPpt && (['behind', 'front', 'free'].includes(shape.dataset?.wrap || '') || getComputedStyle(shape).position === 'absolute');
+      if (!inExcel && !inPpt && !isFreeDocShape) return;
 
       selectImage(shape);
       isDragging = true;
@@ -2909,6 +3068,13 @@
           positionAllHandles(shape);
           if (activeImageToolbar) positionImageToolbar(shape, activeImageToolbar);
           window.DocFlow.Editor?.notifyChange();
+          window.DocFlow.Editor?.saveSnapshot?.(true);
+          return;
+        }
+        if (isFreeDocShape) {
+          positionAllHandles(shape);
+          if (activeImageToolbar) positionImageToolbar(shape, activeImageToolbar);
+          persistVisualState();
           window.DocFlow.Editor?.saveSnapshot?.(true);
           return;
         }
@@ -3227,7 +3393,7 @@
     const shapeName = shapeType.replace(/-/g, ' ').replace(/\b\w/g, l => l.toUpperCase());
     const filterStyle = (shadow && shadow !== 'none') ? `filter:${shadow};` : '';
     const shapeHtml = `
-      <div class="doc-shape-container" id="${shapeId}" data-shape="${shapeType}" data-shape-name="${shapeName}" data-shadow="${shadow}" title="Shape: ${shapeName}" data-fill="${fill}" data-stroke="${stroke}" data-stroke-width="${strokeWidth}" contenteditable="false" style="width:${w}px;height:${h}px;${filterStyle}display:inline-block;cursor:pointer;position:relative;margin:8px 4px;vertical-align:middle;">
+      <div class="doc-shape-container" id="${shapeId}" data-shape="${shapeType}" data-shape-name="${shapeName}" data-shadow="${shadow}" data-wrap="inline" data-align="inline" title="Shape: ${shapeName}" data-fill="${fill}" data-stroke="${stroke}" data-stroke-width="${strokeWidth}" contenteditable="false" style="width:${w}px;height:${h}px;${filterStyle}display:inline-block;cursor:pointer;position:relative;margin:2px 6px 2px 0;vertical-align:middle;">
         ${svgHtml}
       </div>&nbsp;`;
 

@@ -6894,6 +6894,11 @@
       let seenPageBreak = false;
       for (let i = 0; i < allBlocks.length; i++){
         const b = allBlocks[i];
+        const isAbsFloat = b.style?.position === 'absolute' || ['behind', 'front', 'free'].includes(b.dataset?.wrap || '');
+        if (isAbsFloat) {
+          preMeasuredH.set(b, 0);
+          continue;
+        }
         if (b.dataset && b.dataset.pageStart) {
           const isNonEmpty = b.textContent.replace(/[\u200B\s]/g,'') !== '' || !!b.querySelector('img, svg, table, hr');
           if (isNonEmpty && !seenPageBreak) {
@@ -6951,7 +6956,10 @@
           usedH = 0;
         }
         let blockH = preMeasuredH.get(block);
-        if (blockH === undefined){
+        const isAbsFloating = block.style?.position === 'absolute' || ['behind', 'front', 'free'].includes(block.dataset?.wrap || '');
+        if (isAbsFloating) {
+          blockH = 0;
+        } else if (blockH === undefined){
           flushPageFrag();
           blockH = measureBlockHeight(block, pageEls[currentPageIdx]);
         }
@@ -8790,13 +8798,11 @@
   }
 
   function captureDocState(){
-    const blocks = collectAllBlocks();
-    const html = blocks.map(b=> b.outerHTML).join('');
-    const sel = window.getSelection();
-    if (sel.rangeCount){
-      saveCaretContext();
-    }
-    return { html: html, caret: savedSel };
+    saveCaretContext();
+    return {
+      html: getContentHtml(),
+      caret: savedSel ? Object.assign({}, savedSel) : null
+    };
   }
 
   function doUndo(){
@@ -8927,6 +8933,8 @@
   /* ================================================================
      DOCFLOW TAB INTEGRATION HELPERS
      ================================================================ */
+  let currentLayoutMeta = { marginsPx: null, hasExactMargins: false, hasImportedDefaults: false, defaultParaAfterPt: null };
+
   function loadContent(html, settings){
     hasExternalDocLoad = true;
     if (!isDocEditorInitialized) init();
@@ -8936,25 +8944,43 @@
     redoStack.length = 0;
     savedSel = null; caretRef = null; selStartRef = null; selEndRef = null; scrollAnchor = null;
     activePageIndex = 0;
+    currentLayoutMeta = { marginsPx: null, hasExactMargins: false, hasImportedDefaults: false, defaultParaAfterPt: null };
+
+    const wpEl = document.getElementById('wordpageApp');
+    if (wpEl) {
+      delete wpEl.dataset.docxFontPt;
+      wpEl.classList.remove('has-custom-margins', 'has-exact-margins', 'docx-imported-layout');
+      ['--docx-margin-top','--docx-margin-bottom','--docx-margin-left','--docx-margin-right','--docx-default-para-mb'].forEach(k => wpEl.style.removeProperty(k));
+    }
 
     if (settings){
       if (typeof settings.showHeader !== 'undefined') CONFIG.showHeader = !!settings.showHeader;
       if (typeof settings.showFooter !== 'undefined') CONFIG.showFooter = !!settings.showFooter;
       if (settings.config) Object.assign(CONFIG, settings.config);
-      else { CONFIG.pageW = 210; CONFIG.pageH = 297; CONFIG.fullSize = false; }
+      else {
+        CONFIG.pageW = 210; CONFIG.pageH = 297; CONFIG.fullSize = false;
+        CONFIG.defaultFont = 'Calibri'; CONFIG.defaultFontSize = 11; CONFIG.defaultLineHeight = '1.15';
+      }
       applyConfigToCSS();
+      if (wpEl && settings.hasImportedDefaults) {
+        wpEl.classList.add('docx-imported-layout');
+        const defAfter = (settings.defaultParaAfterPt !== undefined && settings.defaultParaAfterPt !== null) ? settings.defaultParaAfterPt : 0;
+        wpEl.style.setProperty('--docx-default-para-mb', defAfter + 'pt');
+        currentLayoutMeta.hasImportedDefaults = true;
+        currentLayoutMeta.defaultParaAfterPt = defAfter;
+      }
+      if (wpEl && settings.marginsPx && window.DocEditor?.setMarginsPx) {
+        window.DocEditor.setMarginsPx(settings.marginsPx);
+      }
     } else {
       CONFIG.pageW = 210;
       CONFIG.pageH = 297;
       CONFIG.fullSize = false;
+      CONFIG.defaultFont = 'Calibri';
+      CONFIG.defaultFontSize = 11;
+      CONFIG.defaultLineHeight = '1.15';
       CONFIG.showHeader = false;
       CONFIG.showFooter = false;
-      const wpEl = document.getElementById('wordpageApp');
-      if (wpEl) {
-        delete wpEl.dataset.docxFontPt;
-        wpEl.classList.remove('has-custom-margins');
-        ['--docx-margin-top','--docx-margin-bottom','--docx-margin-left','--docx-margin-right'].forEach(k => wpEl.style.removeProperty(k));
-      }
       applyConfigToCSS();
     }
 
@@ -9025,6 +9051,10 @@
       showFooter: CONFIG.showFooter,
       header: headerSource ? headerSource.innerHTML : '',
       footer: footerSource ? footerSource.innerHTML : '',
+      marginsPx: currentLayoutMeta.marginsPx ? Object.assign({}, currentLayoutMeta.marginsPx) : null,
+      hasExactMargins: currentLayoutMeta.hasExactMargins,
+      hasImportedDefaults: currentLayoutMeta.hasImportedDefaults,
+      defaultParaAfterPt: currentLayoutMeta.defaultParaAfterPt,
       config: { ...CONFIG }
     };
   }
@@ -9120,15 +9150,24 @@
     setMarginsPx: (opts)=>{
       const wp = document.getElementById('wordpageApp');
       if (!wp) return;
+      currentLayoutMeta.marginsPx = opts ? Object.assign({}, opts) : null;
+      currentLayoutMeta.hasExactMargins = !!(opts && opts.exact);
       if (!opts) {
-        wp.classList.remove('has-custom-margins');
+        wp.classList.remove('has-custom-margins', 'has-exact-margins');
         ['--docx-margin-top','--docx-margin-bottom','--docx-margin-left','--docx-margin-right'].forEach(k => wp.style.removeProperty(k));
         schedulePaginate(true);
         return;
       }
       wp.classList.add('has-custom-margins');
-      if (opts.top != null) wp.style.setProperty('--docx-margin-top', Math.max(0, Number(opts.top) - 48) + 'px');
-      if (opts.bottom != null) wp.style.setProperty('--docx-margin-bottom', Math.max(0, Number(opts.bottom) - 42) + 'px');
+      if (opts.exact) {
+        wp.classList.add('has-exact-margins');
+        if (opts.top != null) wp.style.setProperty('--docx-margin-top', Math.max(0, Number(opts.top)) + 'px');
+        if (opts.bottom != null) wp.style.setProperty('--docx-margin-bottom', Math.max(0, Number(opts.bottom)) + 'px');
+      } else {
+        wp.classList.remove('has-exact-margins');
+        if (opts.top != null) wp.style.setProperty('--docx-margin-top', Math.max(0, Number(opts.top) - 48) + 'px');
+        if (opts.bottom != null) wp.style.setProperty('--docx-margin-bottom', Math.max(0, Number(opts.bottom) - 42) + 'px');
+      }
       if (opts.left != null) wp.style.setProperty('--docx-margin-left', Number(opts.left) + 'px');
       if (opts.right != null) wp.style.setProperty('--docx-margin-right', Number(opts.right) + 'px');
       schedulePaginate(true);

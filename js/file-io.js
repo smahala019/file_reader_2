@@ -362,7 +362,7 @@
         fileTypeLabel = 'DOCX';
       } else if (ext === 'txt') {
         const text = await file.text();
-        content = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>');
+        content = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>');
         fileTypeLabel = 'TXT';
       } else if (ext === 'html' || ext === 'htm') {
         const rawHtml = await file.text();
@@ -397,18 +397,33 @@
     const tab = window.DocFlow.UI.Tabs.create(name, content, fileTypeLabel, 'edit');
     if (ext === 'docx' && lastParsedDocxMeta) {
       if (lastParsedDocxMeta.docxSettings) tab.docxSettings = lastParsedDocxMeta.docxSettings;
+      tab.layoutSettings = Object.assign({}, tab.layoutSettings || {}, { preserveImportedLayout: true });
       if (lastParsedDocxMeta.pageBg) {
-        tab.layoutSettings = Object.assign({}, tab.layoutSettings || {}, { pageColor: lastParsedDocxMeta.pageBg });
+        tab.layoutSettings.pageColor = lastParsedDocxMeta.pageBg;
       }
+    } else if (ext !== 'docx') {
+      tab.layoutSettings = Object.assign({}, tab.layoutSettings || {}, { preserveImportedLayout: true });
     }
     window.DocFlow.UI.Tabs.activateTab(tab);
     if (ext === 'docx' && lastParsedDocxMeta?.pageBg) {
       document.getElementById('wordpageApp')?.style.setProperty('--docx-page-bg', lastParsedDocxMeta.pageBg);
       window.DocFlow?.syncPrintPageStyle?.();
     }
+    const savedDocxSettings = (ext === 'docx' && lastParsedDocxMeta?.docxSettings)
+      ? Object.assign({}, lastParsedDocxMeta.docxSettings, { config: Object.assign({}, lastParsedDocxMeta.docxSettings.config || {}) })
+      : null;
+    const savedLayoutSettings = Object.assign({}, tab.layoutSettings || {});
     lastParsedDocxMeta = null;
     if (window.DocFlow && window.DocFlow.Recent) {
-      window.DocFlow.Recent.add({ name, type: fileTypeLabel, content, mode: 'edit', size: file.size });
+      window.DocFlow.Recent.add({
+        name,
+        type: fileTypeLabel,
+        content,
+        mode: 'edit',
+        size: file.size,
+        docxSettings: savedDocxSettings,
+        layoutSettings: savedLayoutSettings
+      });
     }
     showToast(`Successfully opened "${name}"`, 'success');
   }
@@ -459,7 +474,7 @@
     return (numeric / nonEmpty.length) < 0.5;
   }
 
-  // High-Fidelity DOCX Parser (Bug 7: Fonts, styles, links, spacing, alignment, layout, and embedded images)
+  // High-Fidelity DOCX Parser (MS Word OOXML Styles, Margins, Page Size, Spacing, Images, Shapes & Anchors)
   async function docxToHtml(arrayBuffer, filename) {
     lastParsedDocxMeta = null;
     if (typeof window.JSZip === 'undefined') {
@@ -496,27 +511,73 @@
         throw new Error('word/document.xml not found in package');
       }
 
-      // Read relationships to map IDs to images and external links
-      const relsMap = {};
-      const relsEntry = zip.file('word/_rels/document.xml.rels');
-      if (relsEntry) {
-        const relsXml = await relsEntry.async('string');
-        const parser = new DOMParser();
-        const relsDoc = parser.parseFromString(relsXml, 'application/xml');
-        relsDoc.querySelectorAll('Relationship').forEach(rel => {
-          const id = rel.getAttribute('Id');
-          const target = rel.getAttribute('Target');
-          const type = rel.getAttribute('Type') || '';
-          relsMap[id] = { target, type };
-        });
-      }
+      const xmlParser = new DOMParser();
+      const localOf = (n) => n ? (n.localName || (n.nodeName ? n.nodeName.split(':').pop() : '')) : '';
+      const childByLocal = (parent, name) => {
+        if (!parent || !parent.childNodes) return null;
+        for (let i = 0; i < parent.childNodes.length; i++) {
+          const c = parent.childNodes[i];
+          if (c.nodeType === 1 && localOf(c) === name) return c;
+        }
+        return null;
+      };
+      const childrenByLocal = (parent, name) => {
+        const out = [];
+        if (!parent || !parent.childNodes) return out;
+        for (let i = 0; i < parent.childNodes.length; i++) {
+          const c = parent.childNodes[i];
+          if (c.nodeType === 1 && localOf(c) === name) out.push(c);
+        }
+        return out;
+      };
+      const firstByLocal = (root, name) => {
+        if (!root || !root.getElementsByTagName) return null;
+        const els = root.getElementsByTagName('*');
+        for (let i = 0; i < els.length; i++) {
+          if (localOf(els[i]) === name) return els[i];
+        }
+        return null;
+      };
+      const allByLocal = (root, name) => {
+        const out = [];
+        if (!root || !root.getElementsByTagName) return out;
+        const els = root.getElementsByTagName('*');
+        for (let i = 0; i < els.length; i++) {
+          if (localOf(els[i]) === name) out.push(els[i]);
+        }
+        return out;
+      };
+      const attrLocal = (el, name) => {
+        if (!el) return null;
+        return el.getAttribute('w:' + name) ?? el.getAttribute('r:' + name) ?? el.getAttribute(name);
+      };
+
+      const loadRelsMap = async (relsPath) => {
+        const map = {};
+        const entry = zip.file(relsPath);
+        if (!entry) return map;
+        try {
+          const relsXml = await entry.async('string');
+          const relsDoc = xmlParser.parseFromString(relsXml, 'application/xml');
+          allByLocal(relsDoc, 'Relationship').forEach(rel => {
+            const id = rel.getAttribute('Id');
+            const target = rel.getAttribute('Target') || '';
+            const type = rel.getAttribute('Type') || '';
+            if (id) map[id] = { target, type };
+          });
+        } catch (_) {}
+        return map;
+      };
+
+      // Read document.xml relationships
+      const relsMap = await loadRelsMap('word/_rels/document.xml.rels');
 
       // Extract all embedded images in word/media/
       const mediaMap = {};
       const mediaFiles = [];
-      zip.forEach((path, entry) => {
-        if (/^word\/media\//i.test(path)) {
-          mediaFiles.push({ path, entry });
+      zip.forEach((p, entry) => {
+        if (/^word\/media\//i.test(p)) {
+          mediaFiles.push({ path: p, entry });
         }
       });
 
@@ -529,23 +590,259 @@
             : ext === 'gif' ? 'image/gif'
             : ext === 'webp' ? 'image/webp'
             : ext === 'svg' ? 'image/svg+xml'
-            : 'image/png';
+            : (ext === 'bmp' ? 'image/bmp' : 'image/png');
           const dataUrl = `data:${mime};base64,${base64}`;
           const normalizedPath = m.path.replace(/^word\//i, '');
           mediaMap[normalizedPath] = dataUrl;
+          mediaMap[normalizedPath.toLowerCase()] = dataUrl;
           mediaMap[m.path] = dataUrl;
+          mediaMap[m.path.toLowerCase()] = dataUrl;
           const fileName = m.path.split('/').pop();
           mediaMap[fileName] = dataUrl;
+          mediaMap[fileName.toLowerCase()] = dataUrl;
         } catch (e) { }
+      }
+
+      const resolveMediaUrl = (targetPath, customRelsMap = relsMap) => {
+        if (!targetPath) return null;
+        const clean = targetPath.replace(/^(\.\.\/)+/, '').replace(/^word\//i, '').replace(/^\//, '');
+        return mediaMap[clean] || mediaMap[clean.toLowerCase()] ||
+          mediaMap[targetPath] || mediaMap[targetPath.toLowerCase()] ||
+          mediaMap[clean.split('/').pop()] || mediaMap[clean.split('/').pop().toLowerCase()] || null;
+      };
+
+      // Parse word/styles.xml for docDefaults & named style inheritance
+      const styleMap = {};
+      let docDefaultRPr = {};
+      let docDefaultPPr = {};
+
+      const extractRPrObj = (rPrEl) => {
+        const obj = {};
+        if (!rPrEl) return obj;
+        const rFonts = childByLocal(rPrEl, 'rFonts');
+        if (rFonts) {
+          const font = attrLocal(rFonts, 'ascii') || attrLocal(rFonts, 'hAnsi') || attrLocal(rFonts, 'cs');
+          if (font) obj.font = font;
+        }
+        const sz = childByLocal(rPrEl, 'sz') || childByLocal(rPrEl, 'szCs');
+        if (sz) {
+          const val = parseFloat(attrLocal(sz, 'val'));
+          if (!isNaN(val) && val > 0) obj.szPt = Number((val / 2).toFixed(1));
+        }
+        const b = childByLocal(rPrEl, 'b');
+        if (b) {
+          const bv = attrLocal(b, 'val');
+          obj.bold = !(bv === '0' || bv === 'false');
+        }
+        const it = childByLocal(rPrEl, 'i');
+        if (it) {
+          const iv = attrLocal(it, 'val');
+          obj.italic = !(iv === '0' || iv === 'false');
+        }
+        const u = childByLocal(rPrEl, 'u');
+        if (u) {
+          const uv = attrLocal(u, 'val');
+          obj.underline = !(uv === 'none' || uv === '0' || uv === 'false');
+        }
+        const strike = childByLocal(rPrEl, 'strike') || childByLocal(rPrEl, 'dstrike');
+        if (strike) {
+          const sv = attrLocal(strike, 'val');
+          obj.strike = !(sv === '0' || sv === 'false');
+        }
+        const color = childByLocal(rPrEl, 'color');
+        if (color) {
+          const cv = attrLocal(color, 'val');
+          if (cv && cv !== 'auto') obj.color = '#' + cv.replace(/^#/, '');
+        }
+        const hl = childByLocal(rPrEl, 'highlight');
+        if (hl) {
+          const hv = attrLocal(hl, 'val');
+          if (hv && hv !== 'none') obj.bg = hv;
+        }
+        const shd = childByLocal(rPrEl, 'shd');
+        if (shd) {
+          const fv = attrLocal(shd, 'fill');
+          if (fv && fv !== 'auto' && fv !== 'none') obj.bg = '#' + fv.replace(/^#/, '');
+        }
+        const va = childByLocal(rPrEl, 'vertAlign');
+        if (va) {
+          const vv = attrLocal(va, 'val');
+          if (vv === 'superscript' || vv === 'subscript') obj.vertAlign = vv;
+        }
+        const charSp = childByLocal(rPrEl, 'spacing');
+        if (charSp) {
+          const sv = parseFloat(attrLocal(charSp, 'val'));
+          if (!isNaN(sv) && sv !== 0) obj.letterSpacingPt = Number((sv / 20).toFixed(2));
+        }
+        return obj;
+      };
+
+      const extractPPrObj = (pPrEl) => {
+        const obj = {};
+        if (!pPrEl) return obj;
+        const jc = childByLocal(pPrEl, 'jc');
+        if (jc) {
+          const v = attrLocal(jc, 'val');
+          if (v === 'center') obj.jc = 'center';
+          else if (v === 'right' || v === 'end') obj.jc = 'right';
+          else if (v === 'both') obj.jc = 'justify';
+          else if (v === 'left' || v === 'start') obj.jc = 'left';
+        }
+        const sp = childByLocal(pPrEl, 'spacing');
+        if (sp) {
+          const line = parseFloat(attrLocal(sp, 'line'));
+          const lineRule = attrLocal(sp, 'lineRule') || 'auto';
+          if (!isNaN(line) && line > 0) {
+            obj.lineVal = line;
+            obj.lineRule = lineRule;
+          }
+          const before = attrLocal(sp, 'before');
+          if (before !== null && before !== undefined && before !== '') {
+            const bNum = parseFloat(before);
+            if (!isNaN(bNum)) obj.beforePt = Number((bNum / 20).toFixed(2));
+          }
+          const after = attrLocal(sp, 'after');
+          if (after !== null && after !== undefined && after !== '') {
+            const aNum = parseFloat(after);
+            if (!isNaN(aNum)) obj.afterPt = Number((aNum / 20).toFixed(2));
+          }
+        }
+        const ind = childByLocal(pPrEl, 'ind');
+        if (ind) {
+          const left = attrLocal(ind, 'left') ?? attrLocal(ind, 'start');
+          if (left !== null && left !== undefined && !isNaN(parseFloat(left))) {
+            obj.indLeftPt = Number((parseFloat(left) / 20).toFixed(2));
+          }
+          const right = attrLocal(ind, 'right') ?? attrLocal(ind, 'end');
+          if (right !== null && right !== undefined && !isNaN(parseFloat(right))) {
+            obj.indRightPt = Number((parseFloat(right) / 20).toFixed(2));
+          }
+          const firstLine = attrLocal(ind, 'firstLine');
+          const hanging = attrLocal(ind, 'hanging');
+          if (firstLine !== null && firstLine !== undefined && !isNaN(parseFloat(firstLine))) {
+            obj.textIndentPt = Number((parseFloat(firstLine) / 20).toFixed(2));
+          } else if (hanging !== null && hanging !== undefined && !isNaN(parseFloat(hanging))) {
+            obj.textIndentPt = -Number((parseFloat(hanging) / 20).toFixed(2));
+          }
+        }
+        if (childByLocal(pPrEl, 'pageBreakBefore')) {
+          obj.pageBreakBefore = true;
+        }
+        const shd = childByLocal(pPrEl, 'shd');
+        if (shd) {
+          const fv = attrLocal(shd, 'fill');
+          if (fv && fv !== 'auto' && fv !== 'none') obj.pBg = '#' + fv.replace(/^#/, '');
+        }
+        const numPr = childByLocal(pPrEl, 'numPr');
+        if (numPr) {
+          const nId = attrLocal(childByLocal(numPr, 'numId'), 'val');
+          const ilvl = attrLocal(childByLocal(numPr, 'ilvl'), 'val');
+          if (nId && nId !== '0') {
+            obj.numId = String(nId);
+            obj.ilvl = parseInt(ilvl || '0', 10) || 0;
+          }
+        }
+        const rPrInP = childByLocal(pPrEl, 'rPr');
+        if (rPrInP) obj.pRunRPr = extractRPrObj(rPrInP);
+        return obj;
+      };
+
+      const stylesEntry = zip.file('word/styles.xml');
+      let normalStyleId = null;
+      if (stylesEntry) {
+        try {
+          const stylesXml = await stylesEntry.async('string');
+          const stylesDoc = xmlParser.parseFromString(stylesXml, 'application/xml');
+          const docDefs = firstByLocal(stylesDoc, 'docDefaults');
+          if (docDefs) {
+            const rDef = firstByLocal(childByLocal(docDefs, 'rPrDefault'), 'rPr');
+            const pDef = firstByLocal(childByLocal(docDefs, 'pPrDefault'), 'pPr');
+            docDefaultRPr = extractRPrObj(rDef);
+            docDefaultPPr = extractPPrObj(pDef);
+          }
+          allByLocal(stylesDoc, 'style').forEach(st => {
+            const id = attrLocal(st, 'styleId');
+            if (!id) return;
+            const stType = attrLocal(st, 'type') || 'paragraph';
+            const isDefault = attrLocal(st, 'default') === '1';
+            const basedOn = attrLocal(childByLocal(st, 'basedOn'), 'val');
+            const nameEl = childByLocal(st, 'name');
+            const styleName = (attrLocal(nameEl, 'val') || '').toLowerCase();
+            if (stType === 'paragraph' && (isDefault || id.toLowerCase() === 'normal' || styleName === 'normal') && !normalStyleId) {
+              normalStyleId = id;
+            }
+            styleMap[id] = {
+              id,
+              type: stType,
+              basedOn,
+              name: styleName,
+              pPr: extractPPrObj(childByLocal(st, 'pPr')),
+              rPr: extractRPrObj(childByLocal(st, 'rPr'))
+            };
+          });
+        } catch (_) {}
+      }
+
+      const resolveStyleChain = (styleId) => {
+        const mergedP = Object.assign({}, docDefaultPPr);
+        const mergedR = Object.assign({}, docDefaultRPr);
+        if (!styleId || !styleMap[styleId]) {
+          if (normalStyleId && styleMap[normalStyleId] && normalStyleId !== styleId) {
+            Object.assign(mergedP, styleMap[normalStyleId].pPr || {});
+            Object.assign(mergedR, styleMap[normalStyleId].rPr || {});
+          }
+          return { pPr: mergedP, rPr: mergedR };
+        }
+        const chain = [];
+        const seen = new Set();
+        let cur = styleMap[styleId];
+        while (cur && !seen.has(cur.id)) {
+          seen.add(cur.id);
+          chain.unshift(cur);
+          cur = cur.basedOn ? styleMap[cur.basedOn] : null;
+        }
+        chain.forEach(s => {
+          Object.assign(mergedP, s.pPr || {});
+          Object.assign(mergedR, s.rPr || {});
+        });
+        return { pPr: mergedP, rPr: mergedR };
+      };
+
+      // Parse word/numbering.xml for lists
+      const numberingMap = {};
+      const numEntry = zip.file('word/numbering.xml');
+      if (numEntry) {
+        try {
+          const numXml = await numEntry.async('string');
+          const numDoc = xmlParser.parseFromString(numXml, 'application/xml');
+          const absMap = {};
+          allByLocal(numDoc, 'abstractNum').forEach(an => {
+            const absId = attrLocal(an, 'abstractNumId');
+            if (!absId) return;
+            absMap[absId] = {};
+            childrenByLocal(an, 'lvl').forEach(lvl => {
+              const ilvl = attrLocal(lvl, 'ilvl') || '0';
+              const numFmt = attrLocal(childByLocal(lvl, 'numFmt'), 'val') || 'decimal';
+              const pPrLvl = extractPPrObj(childByLocal(lvl, 'pPr'));
+              absMap[absId][ilvl] = { numFmt, pPr: pPrLvl };
+            });
+          });
+          allByLocal(numDoc, 'num').forEach(num => {
+            const nId = attrLocal(num, 'numId');
+            const absRef = attrLocal(childByLocal(num, 'abstractNumId'), 'val');
+            if (nId && absRef && absMap[absRef]) {
+              numberingMap[nId] = absMap[absRef];
+            }
+          });
+        } catch (_) {}
       }
 
       // Read document.xml and parse
       const docXml = await docXmlEntry.async('string');
-      const parser = new DOMParser();
-      const xmlDoc = parser.parseFromString(docXml, 'application/xml');
+      const xmlDoc = xmlParser.parseFromString(docXml, 'application/xml');
 
       // Check for altChunk HTML import
-      const altChunkNode = xmlDoc.querySelector('altChunk, w\\:altChunk');
+      const altChunkNode = firstByLocal(xmlDoc, 'altChunk');
       if (altChunkNode) {
         const rId = altChunkNode.getAttribute('r:id') || altChunkNode.getAttribute('id');
         const target = relsMap[rId]?.target;
@@ -562,204 +859,498 @@
         }
       }
 
-      const parseRunStyles = (rPr) => {
-        if (!rPr) return '';
+      const body = firstByLocal(xmlDoc, 'body');
+      if (!body) throw new Error('w:body element missing in document.xml');
+
+      // Extract Section Page Size, Exact Margins, Headers, Footers & Background Color
+      const sectPrList = allByLocal(body, 'sectPr');
+      const sectPr = childByLocal(body, 'sectPr') || sectPrList[sectPrList.length - 1] || null;
+      let pageWmm = 210, pageHmm = 297;
+      let marginsPx = null;
+      let headerHtml = '', footerHtml = '', showHeader = false, showFooter = false;
+      let pageBgHex = '';
+
+      const bgNode = firstByLocal(xmlDoc, 'background');
+      if (bgNode) {
+        const bgC = attrLocal(bgNode, 'color');
+        if (bgC && bgC !== 'auto') pageBgHex = '#' + bgC.replace(/^#/, '');
+      }
+
+      if (sectPr) {
+        const pgSz = childByLocal(sectPr, 'pgSz');
+        if (pgSz) {
+          const wTw = parseFloat(attrLocal(pgSz, 'w'));
+          const hTw = parseFloat(attrLocal(pgSz, 'h'));
+          const orient = attrLocal(pgSz, 'orient');
+          if (!isNaN(wTw) && wTw > 0 && !isNaN(hTw) && hTw > 0) {
+            pageWmm = Number(((wTw * 25.4) / 1440).toFixed(1));
+            pageHmm = Number(((hTw * 25.4) / 1440).toFixed(1));
+            if (orient === 'landscape' && pageWmm < pageHmm) {
+              const tmp = pageWmm; pageWmm = pageHmm; pageHmm = tmp;
+            }
+          }
+        }
+        const pgMar = childByLocal(sectPr, 'pgMar');
+        if (pgMar) {
+          const topTw = parseFloat(attrLocal(pgMar, 'top'));
+          const bottomTw = parseFloat(attrLocal(pgMar, 'bottom'));
+          const leftTw = parseFloat(attrLocal(pgMar, 'left'));
+          const rightTw = parseFloat(attrLocal(pgMar, 'right'));
+          marginsPx = {
+            exact: true,
+            top: !isNaN(topTw) ? Math.round(topTw / 15) : 96,
+            bottom: !isNaN(bottomTw) ? Math.round(bottomTw / 15) : 96,
+            left: !isNaN(leftTw) ? Math.round(leftTw / 15) : 96,
+            right: !isNaN(rightTw) ? Math.round(rightTw / 15) : 96
+          };
+        }
+      }
+
+      const normalResolved = resolveStyleChain(normalStyleId || 'Normal');
+      const resolvedDefaultFont = normalResolved.rPr.font || docDefaultRPr.font || 'Calibri';
+      const resolvedDefaultFontPt = normalResolved.rPr.szPt || docDefaultRPr.szPt || 11;
+      const formatLineHeightCss = (lineVal, lineRule) => {
+        if (!lineVal || lineVal <= 0) return '';
+        if (lineRule === 'exact' || lineRule === 'atLeast') {
+          return Number((lineVal / 20).toFixed(2)) + 'pt';
+        }
+        return (lineVal / 240).toFixed(2);
+      };
+      const resolvedDefaultLineHeight = formatLineHeightCss(normalResolved.pPr.lineVal, normalResolved.pPr.lineRule) || '1.0';
+      const resolvedDefaultParaAfterPt = (normalResolved.pPr.afterPt !== undefined) ? normalResolved.pPr.afterPt : 0;
+
+      const rPrToCss = (rPrObj, baseRPr = null) => {
+        const m = Object.assign({}, baseRPr || {}, rPrObj || {});
         const styles = [];
-        const rFonts = rPr.querySelector('rFonts');
-        if (rFonts) {
-          const font = rFonts.getAttribute('w:ascii') || rFonts.getAttribute('w:hAnsi');
-          if (font) styles.push(`font-family: '${font}', sans-serif;`);
-        }
-        const sz = rPr.querySelector('sz');
-        if (sz) {
-          const val = parseInt(sz.getAttribute('w:val'), 10);
-          if (!isNaN(val)) styles.push(`font-size: ${Math.round(val / 2)}pt;`);
-        }
-        if (rPr.querySelector('b')) styles.push('font-weight: bold;');
-        if (rPr.querySelector('i')) styles.push('font-style: italic;');
-        if (rPr.querySelector('u')) styles.push('text-decoration: underline;');
-        if (rPr.querySelector('strike')) styles.push('text-decoration: line-through;');
-        const color = rPr.querySelector('color');
-        if (color) {
-          const val = color.getAttribute('w:val');
-          if (val && val !== 'auto') styles.push(`color: #${val};`);
-        }
-        const highlight = rPr.querySelector('highlight');
-        if (highlight) {
-          const val = highlight.getAttribute('w:val');
-          if (val && val !== 'none') styles.push(`background-color: ${val};`);
-        }
-        const shd = rPr.querySelector('shd');
-        if (shd) {
-          const fill = shd.getAttribute('w:fill');
-          if (fill && fill !== 'auto' && fill !== 'none') styles.push(`background-color: #${fill};`);
-        }
+        if (m.font) styles.push(`font-family: '${escHtml(m.font)}', sans-serif;`);
+        if (m.szPt) styles.push(`font-size: ${m.szPt}pt;`);
+        if (m.bold) styles.push('font-weight: bold;');
+        if (m.italic) styles.push('font-style: italic;');
+        if (m.underline && m.strike) styles.push('text-decoration: underline line-through;');
+        else if (m.underline) styles.push('text-decoration: underline;');
+        else if (m.strike) styles.push('text-decoration: line-through;');
+        if (m.color) styles.push(`color: ${m.color};`);
+        if (m.bg) styles.push(`background-color: ${m.bg};`);
+        if (m.vertAlign === 'superscript') styles.push('vertical-align: super; font-size: 0.78em;');
+        else if (m.vertAlign === 'subscript') styles.push('vertical-align: sub; font-size: 0.78em;');
+        if (m.letterSpacingPt) styles.push(`letter-spacing: ${m.letterSpacingPt}pt;`);
         return styles.join(' ');
       };
 
-      const parseParagraphStyles = (pPr) => {
-        if (!pPr) return { css: '', tag: 'p' };
+      const pPrToCss = (pPrObj, isTableCell = false) => {
         const styles = [];
-        let tag = 'p';
+        if (pPrObj.jc) styles.push(`text-align: ${pPrObj.jc};`);
+        const lineCss = formatLineHeightCss(pPrObj.lineVal, pPrObj.lineRule);
+        if (lineCss) styles.push(`line-height: ${lineCss};`);
+        const beforePt = (pPrObj.beforePt !== undefined) ? pPrObj.beforePt : 0;
+        const afterPt = (pPrObj.afterPt !== undefined)
+          ? pPrObj.afterPt
+          : (isTableCell ? 0 : resolvedDefaultParaAfterPt);
+        styles.push(`margin-top: ${beforePt}pt;`);
+        styles.push(`margin-bottom: ${afterPt}pt;`);
+        if (!pPrObj.numId && pPrObj.indLeftPt) styles.push(`margin-left: ${pPrObj.indLeftPt}pt;`);
+        if (pPrObj.indRightPt) styles.push(`margin-right: ${pPrObj.indRightPt}pt;`);
+        if (!pPrObj.numId && pPrObj.textIndentPt) styles.push(`text-indent: ${pPrObj.textIndentPt}pt;`);
+        if (pPrObj.pBg) styles.push(`background-color: ${pPrObj.pBg};`);
+        return styles.join(' ');
+      };
 
-        const jc = pPr.querySelector('jc');
-        if (jc) {
-          const val = jc.getAttribute('w:val');
-          if (val === 'center') styles.push('text-align: center;');
-          else if (val === 'right') styles.push('text-align: right;');
-          else if (val === 'both') styles.push('text-align: justify;');
-          else if (val === 'left') styles.push('text-align: left;');
+      const renderRunTextAndMedia = (rNode, inheritedRPr, activeRelsMap, floatingOut) => {
+        let out = '';
+        let rStyleId = null;
+        const rPrEl = childByLocal(rNode, 'rPr');
+        if (rPrEl) {
+          rStyleId = attrLocal(childByLocal(rPrEl, 'rStyle'), 'val');
         }
+        const charStyleRPr = rStyleId && styleMap[rStyleId] ? styleMap[rStyleId].rPr : {};
+        const inlineRPr = extractRPrObj(rPrEl);
+        const finalRPr = Object.assign({}, inheritedRPr, charStyleRPr, inlineRPr);
+        const rCss = rPrToCss(finalRPr);
 
-        const spacing = pPr.querySelector('spacing');
-        if (spacing) {
-          const line = spacing.getAttribute('w:line');
-          if (line) {
-            const lineVal = parseInt(line, 10);
-            if (!isNaN(lineVal)) styles.push(`line-height: ${(lineVal / 240).toFixed(2)};`);
+        const handleSubNode = (sub) => {
+          if (!sub || sub.nodeType !== 1) return;
+          const sName = localOf(sub);
+          if (sName === 'AlternateContent') {
+            const choice = childByLocal(sub, 'Choice') || childByLocal(sub, 'Fallback');
+            if (choice) Array.from(choice.childNodes).forEach(handleSubNode);
+            return;
           }
-          const before = spacing.getAttribute('w:before');
-          if (before) styles.push(`margin-top: ${Math.round(parseInt(before, 10) / 20)}pt;`);
-          const after = spacing.getAttribute('w:after');
-          if (after) styles.push(`margin-bottom: ${Math.round(parseInt(after, 10) / 20)}pt;`);
+          if (sName === 't' || sName === 'delText') {
+            const rawTxt = sub.textContent || '';
+            if (rawTxt) {
+              const safeTxt = escHtml(rawTxt).replace(/  /g, ' &nbsp;');
+              out += rCss ? `<span style="${rCss}">${safeTxt}</span>` : safeTxt;
+            }
+          } else if (sName === 'tab') {
+            out += '<span style="white-space:pre;">\t</span>';
+          } else if (sName === 'br' || sName === 'cr') {
+            const brType = attrLocal(sub, 'type');
+            if (brType === 'page') {
+              out += '<!--DF_PAGE_BREAK-->';
+            } else {
+              out += '<br>';
+            }
+          } else if (sName === 'drawing') {
+            const anchor = childByLocal(sub, 'anchor');
+            const inline = childByLocal(sub, 'inline');
+            const box = anchor || inline;
+            const extEl = box ? (childByLocal(box, 'extent') || firstByLocal(box, 'ext')) : firstByLocal(sub, 'extent');
+            const cx = extEl ? parseInt(extEl.getAttribute('cx'), 10) : NaN;
+            const cy = extEl ? parseInt(extEl.getAttribute('cy'), 10) : NaN;
+            const wPx = (!isNaN(cx) && cx > 0) ? Math.max(8, Math.round(cx / 9525)) : null;
+            const hPx = (!isNaN(cy) && cy > 0) ? Math.max(8, Math.round(cy / 9525)) : null;
+
+            let wrapMode = 'inline';
+            let posCss = '';
+            if (anchor) {
+              const behindDoc = anchor.getAttribute('behindDoc') === '1';
+              const wrapNone = childByLocal(anchor, 'wrapNone');
+              const wrapTopBot = childByLocal(anchor, 'wrapTopAndBottom');
+              const wrapSq = childByLocal(anchor, 'wrapSquare') || childByLocal(anchor, 'wrapTight') || childByLocal(anchor, 'wrapThrough');
+              const posH = childByLocal(anchor, 'positionH');
+              const posV = childByLocal(anchor, 'positionV');
+              const hRel = posH?.getAttribute('relativeFrom') || 'column';
+              const vRel = posV?.getAttribute('relativeFrom') || 'paragraph';
+              const hAlign = childByLocal(posH, 'align')?.textContent?.trim();
+              const hOffRaw = childByLocal(posH, 'posOffset')?.textContent?.trim();
+              const vOffRaw = childByLocal(posV, 'posOffset')?.textContent?.trim();
+
+              if (wrapNone) {
+                wrapMode = behindDoc ? 'behind' : 'front';
+                let leftPx = hOffRaw ? Math.round(parseInt(hOffRaw, 10) / 9525) : 0;
+                let topPx = vOffRaw ? Math.round(parseInt(vOffRaw, 10) / 9525) : 0;
+                if (hRel === 'page' && marginsPx) leftPx = Math.max(0, leftPx - marginsPx.left);
+                if (vRel === 'page' && marginsPx) topPx = Math.max(0, topPx - marginsPx.top);
+                if (hAlign === 'center') leftPx = Math.max(0, Math.round(((pageWmm * 3.7795) - (marginsPx?.left || 96) - (marginsPx?.right || 96) - (wPx || 160)) / 2));
+                posCss = `position:absolute;left:${leftPx}px;top:${topPx}px;z-index:${behindDoc ? 1 : 30};margin:0;`;
+              } else if (wrapTopBot) {
+                wrapMode = 'center';
+                posCss = 'display:block;margin:6pt auto;float:none;clear:both;';
+              } else if (wrapSq) {
+                const hOffPx = hOffRaw ? Math.round(parseInt(hOffRaw, 10) / 9525) : 0;
+                if (hAlign === 'right' || hOffPx > 200) {
+                  wrapMode = 'right';
+                  posCss = 'float:right;margin:0 0 6pt 12pt;';
+                } else {
+                  wrapMode = 'left';
+                  posCss = 'float:left;margin:0 12pt 6pt 0;';
+                }
+              }
+            }
+
+            const blip = firstByLocal(sub, 'blip');
+            const wsp = firstByLocal(sub, 'wsp');
+            if (blip) {
+              const embedId = blip.getAttribute('r:embed') || blip.getAttribute('embed') || blip.getAttribute('r:link');
+              const relTarget = embedId ? activeRelsMap[embedId]?.target : null;
+              const imgUrl = resolveMediaUrl(relTarget, activeRelsMap);
+              if (imgUrl) {
+                const sizeCss = `${wPx ? `width:${wPx}px;` : ''}${hPx ? `height:${hPx}px;` : 'height:auto;'}max-width:100%;`;
+                const baseCss = wrapMode === 'inline'
+                  ? `display:inline-block;vertical-align:middle;margin:0;`
+                  : posCss;
+                const tagHtml = `<img src="${imgUrl}" alt="Embedded image" style="${sizeCss}${baseCss}" draggable="${anchor && wrapMode !== 'left' && wrapMode !== 'right' && wrapMode !== 'center' ? 'false' : 'true'}" data-wrap="${wrapMode}" data-align="${wrapMode}">`;
+                if (floatingOut && (wrapMode === 'behind' || wrapMode === 'front')) floatingOut.push(tagHtml);
+                else out += tagHtml;
+              }
+            } else if (wsp) {
+              const prst = firstByLocal(wsp, 'prstGeom')?.getAttribute('prst') || 'rect';
+              const srgb = firstByLocal(childByLocal(wsp, 'spPr'), 'srgbClr')?.getAttribute('val');
+              const lnEl = childByLocal(childByLocal(wsp, 'spPr'), 'ln');
+              const lnClr = firstByLocal(lnEl, 'srgbClr')?.getAttribute('val');
+              const fillColor = srgb ? '#' + srgb : '#e85d04';
+              const strokeColor = lnClr ? '#' + lnClr : '#d45500';
+              const shapeType = prst === 'ellipse' ? 'circle' : (prst === 'roundRect' ? 'rounded-rect' : (prst === 'triangle' ? 'triangle' : (prst.includes('star') ? 'star' : 'rectangle')));
+              const sw = wPx || 120;
+              const sh = hPx || 80;
+              const shapeId = 'shape_imp_' + Math.random().toString(36).slice(2, 8);
+              const txbxPs = allByLocal(wsp, 'txbxContent').length ? allByLocal(firstByLocal(wsp, 'txbxContent'), 'p') : [];
+              let boxTxt = '';
+              txbxPs.forEach(tp => {
+                const ts = allByLocal(tp, 't').map(x => escHtml(x.textContent || '')).join('');
+                if (ts) boxTxt += (boxTxt ? '<br>' : '') + ts;
+              });
+              const svgShape = shapeType === 'circle'
+                ? `<ellipse cx="${sw / 2}" cy="${sh / 2}" rx="${Math.max(2, sw / 2 - 2)}" ry="${Math.max(2, sh / 2 - 2)}" fill="${fillColor}" stroke="${strokeColor}" stroke-width="2"/>`
+                : `<rect x="2" y="2" width="${Math.max(4, sw - 4)}" height="${Math.max(4, sh - 4)}" rx="${shapeType === 'rounded-rect' ? 12 : 2}" fill="${fillColor}" stroke="${strokeColor}" stroke-width="2"/>`;
+              const shapeCss = wrapMode === 'inline'
+                ? `width:${sw}px;height:${sh}px;display:inline-block;position:relative;vertical-align:middle;margin:0 4px 0 0;`
+                : `width:${sw}px;height:${sh}px;${posCss}`;
+              const shapeHtml = `<div class="doc-shape-container" id="${shapeId}" data-shape="${shapeType}" data-fill="${fillColor}" data-stroke="${strokeColor}" data-wrap="${wrapMode}" data-align="${wrapMode}" contenteditable="false" style="${shapeCss}"><svg class="doc-shape-svg" width="100%" height="100%" viewBox="0 0 ${sw} ${sh}" preserveAspectRatio="none" style="display:block;overflow:visible;">${svgShape}</svg>${boxTxt ? `<div class="doc-shape-text-editor" contenteditable="true">${boxTxt}</div>` : ''}</div>`;
+              if (floatingOut && (wrapMode === 'behind' || wrapMode === 'front')) floatingOut.push(shapeHtml);
+              else out += shapeHtml;
+            }
+          } else if (sName === 'pict') {
+            const imgData = firstByLocal(sub, 'imagedata');
+            if (imgData) {
+              const embedId = imgData.getAttribute('r:id') || imgData.getAttribute('r:embed') || imgData.getAttribute('id');
+              const relTarget = embedId ? activeRelsMap[embedId]?.target : null;
+              const imgUrl = resolveMediaUrl(relTarget, activeRelsMap);
+              if (imgUrl) {
+                const vShape = firstByLocal(sub, 'shape');
+                const vStyle = vShape?.getAttribute('style') || '';
+                const wMatch = vStyle.match(/width\s*:\s*([\d.]+)(pt|px|in|cm|mm)/i);
+                const hMatch = vStyle.match(/height\s*:\s*([\d.]+)(pt|px|in|cm|mm)/i);
+                const sizeCss = `${wMatch ? `width:${wMatch[1]}${wMatch[2]};` : ''}${hMatch ? `height:${hMatch[1]}${hMatch[2]};` : 'height:auto;'}max-width:100%;display:inline-block;margin:0;`;
+                out += `<img src="${imgUrl}" alt="Embedded image" style="${sizeCss}" draggable="true" data-wrap="inline">`;
+              }
+            }
+          }
+        };
+        Array.from(rNode.childNodes).forEach(handleSubNode);
+        return out;
+      };
+
+      const renderParagraphNode = (pNode, activeRelsMap, isTableCell = false, floatingOut = null) => {
+        const pPrEl = childByLocal(pNode, 'pPr');
+        const pStyleId = attrLocal(childByLocal(pPrEl, 'pStyle'), 'val');
+        const inherited = resolveStyleChain(pStyleId || (isTableCell ? null : normalStyleId));
+        const inlinePPr = extractPPrObj(pPrEl);
+        const mergedPPr = Object.assign({}, inherited.pPr, inlinePPr);
+        const mergedRPr = Object.assign({}, inherited.rPr, inlinePPr.pRunRPr || {});
+        if (isTableCell && inlinePPr.afterPt === undefined && (!pStyleId || !styleMap[pStyleId])) {
+          mergedPPr.afterPt = 0;
         }
 
-        const pStyle = pPr.querySelector('pStyle');
-        if (pStyle) {
-          const sVal = (pStyle.getAttribute('w:val') || '').toLowerCase();
+        let tag = 'p';
+        if (pStyleId && styleMap[pStyleId]) {
+          const sName = styleMap[pStyleId].name || pStyleId.toLowerCase();
+          if (sName.includes('heading 1') || pStyleId.toLowerCase() === 'heading1' || pStyleId === '1') tag = 'h1';
+          else if (sName.includes('heading 2') || pStyleId.toLowerCase() === 'heading2' || pStyleId === '2') tag = 'h2';
+          else if (sName.includes('heading 3') || pStyleId.toLowerCase() === 'heading3' || pStyleId === '3') tag = 'h3';
+          else if (sName.includes('heading 4') || pStyleId.toLowerCase() === 'heading4' || pStyleId === '4') tag = 'h4';
+          else if (sName === 'title') tag = 'h1';
+        } else if (pStyleId) {
+          const sVal = pStyleId.toLowerCase();
           if (sVal.includes('heading 1') || sVal === 'heading1' || sVal === '1') tag = 'h1';
           else if (sVal.includes('heading 2') || sVal === 'heading2' || sVal === '2') tag = 'h2';
           else if (sVal.includes('heading 3') || sVal === 'heading3' || sVal === '3') tag = 'h3';
           else if (sVal.includes('heading 4') || sVal === 'heading4' || sVal === '4') tag = 'h4';
-          else if (sVal.includes('title')) tag = 'h1';
         }
 
-        return { css: styles.join(' '), tag };
+        let inner = '';
+        const handlePChild = (child) => {
+          if (!child || child.nodeType !== 1) return;
+          const cName = localOf(child);
+          if (cName === 'AlternateContent') {
+            const choice = childByLocal(child, 'Choice') || childByLocal(child, 'Fallback');
+            if (choice) Array.from(choice.childNodes).forEach(handlePChild);
+            return;
+          }
+          if (cName === 'r') {
+            inner += renderRunTextAndMedia(child, mergedRPr, activeRelsMap, floatingOut);
+          } else if (cName === 'hyperlink') {
+            const rId = attrLocal(child, 'id');
+            const targetUrl = (rId && activeRelsMap[rId]) ? activeRelsMap[rId].target : '#';
+            let linkInner = '';
+            childrenByLocal(child, 'r').forEach(rNode => {
+              linkInner += renderRunTextAndMedia(rNode, mergedRPr, activeRelsMap, floatingOut);
+            });
+            inner += `<a href="${escHtml(targetUrl)}" target="_blank" rel="noopener">${linkInner || escHtml(targetUrl)}</a>`;
+          } else if (cName === 'ins' || cName === 'sdt') {
+            const bodyNodes = cName === 'sdt' ? (childByLocal(child, 'sdtContent')?.childNodes || []) : child.childNodes;
+            Array.from(bodyNodes).forEach(handlePChild);
+          }
+        };
+        Array.from(pNode.childNodes).forEach(handlePChild);
+
+        const css = pPrToCss(mergedPPr, isTableCell);
+        let preHtml = '';
+        if (mergedPPr.pageBreakBefore) {
+          preHtml += '<div class="doc-page-break" contenteditable="false"><div class="doc-page-break-line">Page Break</div></div>';
+        }
+
+        const appendCss = (baseCss, extraCss) => {
+          if (!extraCss) return baseCss || '';
+          return baseCss ? `${baseCss} ${extraCss}` : extraCss;
+        };
+        const emptySpacerExtraCss = (mergedRPr.szPt ? `font-size: ${mergedRPr.szPt}pt;` : '') + (mergedRPr.font ? ` font-family: '${escHtml(mergedRPr.font)}', sans-serif;` : '');
+
+        if (inner.includes('<!--DF_PAGE_BREAK-->')) {
+          const segs = inner.split('<!--DF_PAGE_BREAK-->');
+          const partsHtml = segs.map((seg, sIdx) => {
+            const isSegEmpty = !seg.trim();
+            const cleaned = isSegEmpty ? '<br>' : seg;
+            const segCss = isSegEmpty ? appendCss(css, emptySpacerExtraCss.trim()) : css;
+            const pHtml = mergedPPr.numId
+              ? `<li style="${segCss}">${cleaned}</li>`
+              : `<${tag}${segCss ? ` style="${segCss}"` : ''}>${cleaned}</${tag}>`;
+            return sIdx > 0
+              ? '<div class="doc-page-break" contenteditable="false"><div class="doc-page-break-line">Page Break</div></div>' + pHtml
+              : pHtml;
+          }).join('');
+          return { html: preHtml + partsHtml, numId: mergedPPr.numId || null, ilvl: mergedPPr.ilvl || 0 };
+        }
+
+        const isParaEmpty = !inner.trim();
+        if (isParaEmpty) inner = '<br>';
+        const finalParaCss = isParaEmpty ? appendCss(css, emptySpacerExtraCss.trim()) : css;
+        if (mergedPPr.numId) {
+          return { html: `<li style="${finalParaCss}">${inner}</li>`, preHtml, numId: mergedPPr.numId, ilvl: mergedPPr.ilvl || 0 };
+        }
+        return { html: preHtml + `<${tag}${finalParaCss ? ` style="${finalParaCss}"` : ''}>${inner}</${tag}>`, numId: null, ilvl: 0 };
       };
 
-      const body = xmlDoc.querySelector('body');
-      if (!body) throw new Error('w:body element missing in document.xml');
+      const renderBlockList = (nodesList, activeRelsMap, floatingOut = null) => {
+        let htmlOut = '';
+        let activeList = null; // { numId, tag }
+        const closeActiveList = () => {
+          if (activeList) {
+            htmlOut += `</${activeList.tag}>`;
+            activeList = null;
+          }
+        };
 
-      let resultHtml = '';
+        nodesList.forEach(node => {
+          if (!node || node.nodeType !== 1) return;
+          const localName = localOf(node);
 
-      body.childNodes.forEach(node => {
-        const localName = node.localName || node.nodeName.split(':').pop();
-
-        if (localName === 'p') {
-          const pPr = node.querySelector(':scope > pPr');
-          const { css, tag } = parseParagraphStyles(pPr);
-
-          let inner = '';
-          node.childNodes.forEach(child => {
-            const cName = child.localName || child.nodeName.split(':').pop();
-            if (cName === 'r') {
-              const rPr = child.querySelector(':scope > rPr');
-              const rCss = parseRunStyles(rPr);
-
-              const t = child.querySelector(':scope > t');
-              if (t) {
-                const textContent = escHtml(t.textContent || '');
-                inner += rCss ? `<span style="${rCss}">${textContent}</span>` : textContent;
+          if (localName === 'p') {
+            const pPrEl = childByLocal(node, 'pPr');
+            const pSectPr = pPrEl ? childByLocal(pPrEl, 'sectPr') : null;
+            const res = renderParagraphNode(node, activeRelsMap, false, floatingOut);
+            if (res.numId) {
+              const lvlInfo = numberingMap[res.numId]?.[String(res.ilvl)] || numberingMap[res.numId]?.['0'] || null;
+              const listTag = (lvlInfo && lvlInfo.numFmt === 'bullet') ? 'ul' : 'ol';
+              if (res.preHtml) {
+                closeActiveList();
+                htmlOut += res.preHtml;
               }
-
-              if (child.querySelector(':scope > br')) {
-                inner += '<br>';
+              if (!activeList || activeList.tag !== listTag || activeList.numId !== res.numId) {
+                closeActiveList();
+                const padLeft = Math.max(18, 22 + (res.ilvl * 18));
+                htmlOut += `<${listTag} style="margin:0 0 ${resolvedDefaultParaAfterPt}pt 0;padding-left:${padLeft}pt;">`;
+                activeList = { numId: res.numId, tag: listTag };
               }
-
-              const drawings = child.querySelectorAll('drawing, pict');
-              drawings.forEach(d => {
-                const blip = d.querySelector('blip, imagedata');
-                if (blip) {
-                  const embedId = blip.getAttribute('r:embed') || blip.getAttribute('r:id');
-                  if (embedId && relsMap[embedId]) {
-                    const target = relsMap[embedId].target;
-                    const cleanTarget = target.replace(/^word\//i, '');
-                    const imgUrl = mediaMap[cleanTarget] || mediaMap[target] || mediaMap[target.split('/').pop()];
-                    if (imgUrl) {
-                      const extent = d.querySelector('extent');
-                      let imgStyle = 'max-width:100%;height:auto;display:inline-block;margin:6px 0;border-radius:4px;';
-                      if (extent) {
-                        const cx = parseInt(extent.getAttribute('cx'), 10);
-                        if (!isNaN(cx)) {
-                          const pxWidth = Math.round(cx / 9525);
-                          if (pxWidth > 20 && pxWidth < 900) imgStyle += `width:${pxWidth}px;`;
-                        }
-                      }
-                      inner += `<img src="${imgUrl}" alt="Embedded image" style="${imgStyle}" draggable="true" data-wrap="inline">`;
-                    }
-                  }
-                }
-              });
-            } else if (cName === 'hyperlink') {
-              const rId = child.getAttribute('r:id');
-              const targetUrl = (rId && relsMap[rId]) ? relsMap[rId].target : '#';
-              let linkInner = '';
-              child.querySelectorAll('r').forEach(rNode => {
-                const rPr = rNode.querySelector(':scope > rPr');
-                const rCss = parseRunStyles(rPr);
-                const t = rNode.querySelector(':scope > t');
-                if (t) {
-                  const txt = escHtml(t.textContent || '');
-                  linkInner += rCss ? `<span style="${rCss}">${txt}</span>` : txt;
-                }
-              });
-              inner += `<a href="${escHtml(targetUrl)}" target="_blank" rel="noopener">${linkInner || escHtml(targetUrl)}</a>`;
+              htmlOut += res.html;
+            } else {
+              closeActiveList();
+              htmlOut += res.html;
             }
-          });
-
-          if (!inner.trim()) inner = '<br>';
-          resultHtml += `<${tag}${css ? ` style="${css}"` : ''}>${inner}</${tag}>`;
-        } else if (localName === 'tbl') {
-          let tblHtml = '<table style="border-collapse:collapse;width:100%;margin:14px 0;"><tbody>';
-          node.querySelectorAll(':scope > tr').forEach(tr => {
-            tblHtml += '<tr>';
-            tr.querySelectorAll(':scope > tc').forEach(tc => {
-              const tcPr = tc.querySelector(':scope > tcPr');
-              let cellStyle = 'border:1px solid #cbd5e1;padding:6px 10px;vertical-align:top;';
-              if (tcPr) {
-                const shd = tcPr.querySelector('shd');
-                if (shd) {
-                  const fill = shd.getAttribute('w:fill');
-                  if (fill && fill !== 'auto') cellStyle += `background-color:#${fill};`;
-                }
-                const tcW = tcPr.querySelector('tcW');
-                if (tcW) {
-                  const wVal = parseInt(tcW.getAttribute('w:w'), 10);
-                  if (!isNaN(wVal) && wVal > 0) cellStyle += `width:${Math.round(wVal / 20)}pt;`;
-                }
-              }
-
-              let cellContent = '';
-              tc.querySelectorAll(':scope > p').forEach(cp => {
-                let pText = '';
-                cp.querySelectorAll('r').forEach(r => {
-                  const rPr = r.querySelector('rPr');
-                  const rCss = parseRunStyles(rPr);
-                  const t = r.querySelector('t');
-                  if (t) {
-                    const txt = escHtml(t.textContent || '');
-                    pText += rCss ? `<span style="${rCss}">${txt}</span>` : txt;
+            if (pSectPr && attrLocal(childByLocal(pSectPr, 'type'), 'val') !== 'continuous') {
+              closeActiveList();
+              htmlOut += '<div class="doc-page-break" contenteditable="false"><div class="doc-page-break-line">Page Break</div></div>';
+            }
+          } else if (localName === 'tbl') {
+            closeActiveList();
+            const tblPr = childByLocal(node, 'tblPr');
+            const tblWEl = tblPr ? childByLocal(tblPr, 'tblW') : null;
+            let tblWidthCss = 'width:100%;';
+            if (tblWEl) {
+              const wVal = parseInt(attrLocal(tblWEl, 'w'), 10);
+              const wType = attrLocal(tblWEl, 'type') || 'dxa';
+              if (wType === 'pct' && !isNaN(wVal) && wVal > 0) tblWidthCss = `width:${Math.min(100, Math.round(wVal / 50))}%;`;
+              else if (wType === 'dxa' && !isNaN(wVal) && wVal > 0) tblWidthCss = `width:${Math.round(wVal / 20)}pt;max-width:100%;`;
+            }
+            let tblHtml = `<table class="doc-table" style="border-collapse:collapse;${tblWidthCss}margin:0 0 6pt 0;"><tbody>`;
+            childrenByLocal(node, 'tr').forEach(tr => {
+              const trPr = childByLocal(tr, 'trPr');
+              const trH = trPr ? childByLocal(trPr, 'trHeight') : null;
+              const trHVal = trH ? parseInt(attrLocal(trH, 'val'), 10) : NaN;
+              const trStyle = (!isNaN(trHVal) && trHVal > 0) ? ` style="height:${Math.round(trHVal / 20)}pt;"` : '';
+              tblHtml += `<tr${trStyle}>`;
+              childrenByLocal(tr, 'tc').forEach(tc => {
+                const tcPr = childByLocal(tc, 'tcPr');
+                let cellStyle = 'border:1px solid #cbd5e1;padding:3pt 5pt;vertical-align:top;';
+                let colspanAttr = '';
+                if (tcPr) {
+                  const shd = childByLocal(tcPr, 'shd');
+                  if (shd) {
+                    const fill = attrLocal(shd, 'fill');
+                    if (fill && fill !== 'auto' && fill !== 'none') cellStyle += `background-color:#${fill.replace(/^#/, '')};`;
                   }
-                  const blip = r.querySelector('blip');
-                  if (blip) {
-                    const embedId = blip.getAttribute('r:embed');
-                    if (embedId && relsMap[embedId]) {
-                      const imgUrl = mediaMap[relsMap[embedId].target.split('/').pop()];
-                      if (imgUrl) pText += `<img src="${imgUrl}" style="max-width:100%;height:auto;border-radius:3px;">`;
-                    }
+                  const tcW = childByLocal(tcPr, 'tcW');
+                  if (tcW) {
+                    const wVal = parseInt(attrLocal(tcW, 'w'), 10);
+                    const wType = attrLocal(tcW, 'type') || 'dxa';
+                    if (wType === 'dxa' && !isNaN(wVal) && wVal > 0) cellStyle += `width:${Math.round(wVal / 20)}pt;`;
                   }
+                  const vAlign = attrLocal(childByLocal(tcPr, 'vAlign'), 'val');
+                  if (vAlign === 'center') cellStyle += 'vertical-align:middle;';
+                  else if (vAlign === 'bottom') cellStyle += 'vertical-align:bottom;';
+                  const gridSpan = attrLocal(childByLocal(tcPr, 'gridSpan'), 'val');
+                  if (gridSpan && parseInt(gridSpan, 10) > 1) colspanAttr = ` colspan="${parseInt(gridSpan, 10)}"`;
+                }
+
+                let cellContent = '';
+                childrenByLocal(tc, 'p').forEach(cp => {
+                  cellContent += renderParagraphNode(cp, activeRelsMap, true, null).html;
                 });
-                cellContent += `<p style="margin:2px 0;">${pText || '<br>'}</p>`;
+                tblHtml += `<td${colspanAttr} style="${cellStyle}">${cellContent || '<p style="margin:0;"><br></p>'}</td>`;
               });
-
-              tblHtml += `<td style="${cellStyle}">${cellContent || '<br>'}</td>`;
+              tblHtml += '</tr>';
             });
-            tblHtml += '</tr>';
-          });
-          tblHtml += '</tbody></table>';
-          resultHtml += tblHtml;
+            tblHtml += '</tbody></table>';
+            htmlOut += tblHtml;
+          } else if (localName === 'sdt') {
+            const sdtContent = childByLocal(node, 'sdtContent');
+            if (sdtContent) {
+              closeActiveList();
+              htmlOut += renderBlockList(Array.from(sdtContent.childNodes), activeRelsMap, floatingOut);
+            }
+          }
+        });
+
+        closeActiveList();
+        return htmlOut;
+      };
+
+      // Parse Headers & Footers referenced by sectPr
+      if (sectPr) {
+        const readHeaderFooterTarget = async (refName) => {
+          const refs = childrenByLocal(sectPr, refName);
+          const preferred = refs.find(r => attrLocal(r, 'type') === 'default') || refs[0];
+          if (!preferred) return '';
+          const rId = attrLocal(preferred, 'id');
+          const relTarget = rId ? relsMap[rId]?.target : null;
+          if (!relTarget) return '';
+          const fullPath = relTarget.startsWith('word/') ? relTarget : 'word/' + relTarget.replace(/^\//, '');
+          const hfEntry = zip.file(fullPath);
+          if (!hfEntry) return '';
+          const hfRelsPath = fullPath.replace(/^word\/([^/]+)$/, 'word/_rels/$1.rels');
+          const hfRelsMap = await loadRelsMap(hfRelsPath);
+          const hfXml = await hfEntry.async('string');
+          const hfDoc = xmlParser.parseFromString(hfXml, 'application/xml');
+          const hfRoot = firstByLocal(hfDoc, 'hdr') || firstByLocal(hfDoc, 'ftr') || hfDoc.documentElement;
+          const hfHtml = renderBlockList(Array.from(hfRoot?.childNodes || []), hfRelsMap, null);
+          const probeDiv = document.createElement('div');
+          probeDiv.innerHTML = hfHtml;
+          return probeDiv.textContent.trim() || probeDiv.querySelector('img, svg') ? hfHtml : '';
+        };
+        headerHtml = await readHeaderFooterTarget('headerReference');
+        footerHtml = await readHeaderFooterTarget('footerReference');
+        showHeader = !!headerHtml;
+        showFooter = !!footerHtml;
+      }
+
+      const floatingNodes = [];
+      let resultHtml = renderBlockList(Array.from(body.childNodes), relsMap, floatingNodes);
+      if (floatingNodes.length) {
+        resultHtml = floatingNodes.join('') + resultHtml;
+      }
+
+      lastParsedDocxMeta = {
+        source: 'ExternalDocx',
+        pageBg: pageBgHex || '',
+        docxSettings: {
+          showHeader,
+          showFooter,
+          header: headerHtml,
+          footer: footerHtml,
+          marginsPx,
+          hasExactMargins: !!marginsPx,
+          hasImportedDefaults: true,
+          defaultParaAfterPt: resolvedDefaultParaAfterPt,
+          config: {
+            pageW: pageWmm,
+            pageH: pageHmm,
+            fullSize: false,
+            defaultFont: resolvedDefaultFont,
+            defaultFontSize: resolvedDefaultFontPt,
+            defaultLineHeight: resolvedDefaultLineHeight
+          }
         }
-      });
+      };
 
       if (resultHtml.trim()) return resultHtml;
       throw new Error('Parsed document yielded empty body');

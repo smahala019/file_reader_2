@@ -1,0 +1,11 @@
+1. In Microsoft Word, users can freely arrange multiple images in a single row. When the row is full, the next image automatically moves to the following row. Users should also be able to freely resize, move, and position images, shapes, GIFs, and other elements anywhere in the document. Additionally, users should be able to type and position text around these elements, including in front of, behind, above, below, beside, or in the center of them, without any overlapping or formatting conflicts. The document should provide the same flexibility and freedom of arranging text and objects as Microsoft Word.
+
+2. When a user opens a document from their device or an external source, it should retain its original formatting and layout. The document must preserve the exact text size, font style, line spacing, paragraph spacing, margins, alignment, images, shapes, GIFs, and their original positions. Currently, documents are not opening in their correct format, and unnecessary gaps and spaces are being added. For example, a document that originally contains only one page is sometimes converted into two pages because of these additional spaces and formatting changes. Fix this issue properly so that every document opens exactly as it was originally created, without unwanted spacing, layout changes, missing elements, or page-count differences.
+
+**Important instruction for ai model **
+Take refrence from github :github.com/storytold/woedcraft.
+Do not remove unwanted code.
+Do not merge or remove the functionality of any other documents if they are working properly.
+Do not change any other keyboard functionality for any document unless I specifically ask you  to do so.
+Do not break the functionality of Ctrl+A (Select All), Ctrl+V (Paste) in any document, especially Excel.
+Do not upload or restore any files from Git. Use Git repositories only as references, without modifying or transferring any files. 
