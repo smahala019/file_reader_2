@@ -6,12 +6,13 @@
   position: absolute;
   inset: 0;
   overflow-y: auto;
-  overflow-x: hidden;
+  overflow-x: auto;
   display: none;
   padding: 0 0 80px;
   z-index: 1;
   background: var(--bg-primary);
   -webkit-overflow-scrolling: touch;
+  touch-action: pan-x pan-y;
 }
 
 .pdf-wrap.visible {
@@ -111,19 +112,25 @@
 }
 
 .pdf-controls .zoom-info {
-  font-size: 11px;
-  color: var(--text-muted);
-  min-width: 45px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  min-width: 44px;
   text-align: center;
+  user-select: none;
 }
 
 .pdf-pages {
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: stretch;
   gap: 20px;
   padding: 20px 12px;
+  min-width: 100%;
+  width: max-content;
   min-height: calc(100vh - 120px);
+  box-sizing: border-box;
+  touch-action: pan-x pan-y;
 }
 
 .pdf-page-wrap {
@@ -132,14 +139,15 @@
   border-radius: 4px;
   position: relative;
   overflow: hidden;
+  margin: 0 auto;
+  flex-shrink: 0;
   transition: width 0.15s ease, height 0.15s ease;
-  max-width: 100%;
 }
 
 .pdf-page-wrap canvas {
   display: block;
-  max-width: 100%;
-  height: auto;
+  width: 100%;
+  height: 100%;
 }
 
 .pdf-page-num {
@@ -204,6 +212,9 @@
 @media (max-width: 480px) {
   .pdf-ctrl-btn span {
     display: none;
+  }
+  .pdf-ctrl-btn#pdfZoomResetBtn span {
+    display: inline;
   }
   .pdf-ctrl-btn {
     padding: 0 8px;

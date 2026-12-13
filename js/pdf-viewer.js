@@ -217,14 +217,18 @@
   }
 
   // Build Dimensions & Placeholders for all pages
-  async function buildPdfPlaceholders(expectedSeq = pdfLoadSeq) {
+  async function buildPdfPlaceholders(expectedSeq = pdfLoadSeq, preserveScroll = false) {
     const pages = $('#pdfPages') || pdfPages;
     const wrap = $('#pdfWrap') || pdfWrap;
     if (!pages || !pdfDoc) return;
     if (expectedSeq !== pdfLoadSeq) return;
 
+    const prevScrollRatio = (preserveScroll && wrap && wrap.scrollHeight > 0)
+      ? (wrap.scrollTop / wrap.scrollHeight)
+      : 0;
+
     pages.innerHTML = '';
-    if (wrap) wrap.scrollTop = 0;
+    if (wrap && !preserveScroll) wrap.scrollTop = 0;
     pdfRefW = 612;
     pdfRefH = 792;
 
@@ -238,8 +242,10 @@
 
     if (expectedSeq !== pdfLoadSeq) return;
     const availW = Math.max(240, (wrap && wrap.clientWidth > 0 ? wrap.clientWidth : window.innerWidth) - 32);
-    const cssW = Math.min(pdfRefW * pdfScale, availW);
-    const cssH = pdfRefH * (cssW / (pdfRefW * pdfScale));
+    const baseScale100 = pdfRefW > 0 ? Math.min(PDF_BASE_SCALE, availW / pdfRefW) : PDF_BASE_SCALE;
+    const effectiveScale = Math.max(0.2, baseScale100 * (pdfZoomPct / 100));
+    const cssW = pdfRefW * effectiveScale;
+    const cssH = pdfRefH * effectiveScale;
 
     for (let i = 1; i <= pdfTotalPages; i++) {
       const pageWrap = document.createElement('div');
@@ -256,13 +262,18 @@
       pages.appendChild(pageWrap);
     }
 
+    if (preserveScroll && wrap && prevScrollRatio > 0) {
+      wrap.scrollTop = Math.round(prevScrollRatio * wrap.scrollHeight);
+    }
+
     setupPdfObserver(expectedSeq);
 
-    // Eagerly render page 1 (and any visible pages) on first load so content never stalls
-    // waiting on IntersectionObserver after display:none -> display:block transitions.
-    const firstPageWrap = pages.querySelector('.pdf-page-wrap[data-page="1"]');
-    if (firstPageWrap) {
-      await renderPdfPage(1, firstPageWrap, expectedSeq);
+    // Eagerly render page 1 (or visible pages if preserving scroll) so content never stalls
+    if (!preserveScroll) {
+      const firstPageWrap = pages.querySelector('.pdf-page-wrap[data-page="1"]');
+      if (firstPageWrap) {
+        await renderPdfPage(1, firstPageWrap, expectedSeq);
+      }
     }
     requestAnimationFrame(() => renderVisiblePdfPages(expectedSeq));
     setTimeout(() => renderVisiblePdfPages(expectedSeq), 120);
@@ -310,14 +321,13 @@
 
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const rot = ((page.rotate || 0) + pdfRotation) % 360;
-      const baseVp = page.getViewport({ scale: pdfScale, rotation: rot });
       const wrap = $('#pdfWrap') || pdfWrap;
       const availW = Math.max(240, (wrap && wrap.clientWidth > 0 ? wrap.clientWidth : window.innerWidth) - 32);
-      const cssW = Math.min(baseVp.width, availW);
-      const fitRatio = baseVp.width > 0 ? (cssW / baseVp.width) : 1;
-      const vp = Math.abs(fitRatio - 1) > 0.001
-        ? page.getViewport({ scale: pdfScale * fitRatio, rotation: rot })
-        : baseVp;
+      const base1Vp = page.getViewport({ scale: 1, rotation: rot });
+      const baseScale100 = base1Vp.width > 0 ? Math.min(PDF_BASE_SCALE, availW / base1Vp.width) : PDF_BASE_SCALE;
+      const effectiveScale = Math.max(0.2, baseScale100 * (pdfZoomPct / 100));
+      const vp = page.getViewport({ scale: effectiveScale, rotation: rot });
+      const cssW = vp.width;
       const cssH = vp.height;
 
       const canvas = document.createElement('canvas');
@@ -358,12 +368,24 @@
   // Update PDF Controls Bar & Status Bar Page Counter
   function updatePdfControls() {
     if (pdfPageInfo) pdfPageInfo.textContent = `Page ${pdfCurrentPage} / ${pdfTotalPages}`;
-    if (pdfZoomInfo) pdfZoomInfo.textContent = pdfZoomPct + '%';
+    const zoomInfoEl = $('#pdfZoomInfo') || pdfZoomInfo;
+    if (zoomInfoEl) zoomInfoEl.textContent = pdfZoomPct + '%';
+    const ribbonZoomLabel = $('#pdfRibbonZoomLabel');
+    if (ribbonZoomLabel) ribbonZoomLabel.textContent = pdfZoomPct + '%';
 
     const prevBtn = $('#pdfPrev');
     const nextBtn = $('#pdfNext');
     if (prevBtn) prevBtn.disabled = pdfCurrentPage <= 1;
     if (nextBtn) nextBtn.disabled = pdfCurrentPage >= pdfTotalPages;
+
+    const zoomOutBtn = $('#pdfZoomOutBtn');
+    const zoomInBtn = $('#pdfZoomInBtn');
+    const ribbonZoomOutBtn = $('#pdfRibbonZoomOutBtn');
+    const ribbonZoomInBtn = $('#pdfRibbonZoomInBtn');
+    if (zoomOutBtn) zoomOutBtn.disabled = pdfZoomPct <= 25;
+    if (zoomInBtn) zoomInBtn.disabled = pdfZoomPct >= 400;
+    if (ribbonZoomOutBtn) ribbonZoomOutBtn.disabled = pdfZoomPct <= 25;
+    if (ribbonZoomInBtn) ribbonZoomInBtn.disabled = pdfZoomPct >= 400;
 
     const lineCountEl = $('#lineCount');
     if (lineCountEl && (window.DocFlow?.currentMode === 'view' || !window.DocFlow)) {
@@ -371,9 +393,10 @@
     }
   }
 
-  function rerenderPdf() {
+  function rerenderPdf(preserveScroll = false) {
     if (!pdfDoc || !pdfPages) return;
-    buildPdfPlaceholders();
+    const seq = ++pdfLoadSeq;
+    buildPdfPlaceholders(seq, preserveScroll);
   }
 
   // Scroll to page with offset for the sticky header
@@ -422,6 +445,31 @@
         updatePdfControls();
         scrollToPage(pdfCurrentPage);
       }
+    });
+
+    $('#pdfZoomOutBtn')?.addEventListener('click', () => {
+      if (!requirePdfDocument('Open a PDF (.pdf) document first')) return;
+      setPdfZoom(pdfZoomPct - 25);
+    });
+    $('#pdfZoomInBtn')?.addEventListener('click', () => {
+      if (!requirePdfDocument('Open a PDF (.pdf) document first')) return;
+      setPdfZoom(pdfZoomPct + 25);
+    });
+    $('#pdfZoomResetBtn')?.addEventListener('click', () => {
+      if (!requirePdfDocument('Open a PDF (.pdf) document first')) return;
+      setPdfZoom(100);
+    });
+    $('#pdfRibbonZoomOutBtn')?.addEventListener('click', () => {
+      if (!requirePdfDocument('Open a PDF (.pdf) document first')) return;
+      setPdfZoom(pdfZoomPct - 25);
+    });
+    $('#pdfRibbonZoomInBtn')?.addEventListener('click', () => {
+      if (!requirePdfDocument('Open a PDF (.pdf) document first')) return;
+      setPdfZoom(pdfZoomPct + 25);
+    });
+    $('#pdfRibbonZoomResetBtn')?.addEventListener('click', () => {
+      if (!requirePdfDocument('Open a PDF (.pdf) document first')) return;
+      setPdfZoom(100);
     });
 
     $('#pdfRibbonPrevBtn')?.addEventListener('click', () => {
@@ -968,13 +1016,16 @@
     scrollToPage(target);
   }
 
-  function setPdfZoom(pct) {
+  function setPdfZoom(pct, opts = {}) {
     if (!pdfDoc) return;
-    pdfZoomPct = Math.max(25, Math.min(400, pct));
+    pdfZoomPct = Math.max(25, Math.min(400, Math.round(Number(pct) || 100)));
     pdfScale = (PDF_BASE_SCALE * pdfZoomPct) / 100;
     recordPdfState();
     updatePdfControls();
-    rerenderPdf();
+    rerenderPdf(true);
+    if (!opts || !opts.quiet) {
+      showToast(pdfZoomPct === 100 ? 'Restored PDF zoom to 100%' : `PDF Zoom: ${pdfZoomPct}%`, 'info');
+    }
   }
 
   function fitPdf(mode) {
@@ -1580,6 +1631,7 @@
     prevPage: () => $('#pdfPrev')?.click(),
     getTotalPages: () => pdfTotalPages,
     getCurrentPage: () => pdfCurrentPage,
+    getZoomPct: () => pdfZoomPct,
     getPdfDoc: () => pdfDoc
   };
 

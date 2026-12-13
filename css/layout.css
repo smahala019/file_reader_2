@@ -2,7 +2,31 @@
    DocFlow — Application Layout & MS Word Style Ribbon Chrome
    ========================================================================== */
 
-/* Top Navigation Bar */
+/* Top Navigation Bar & App Chrome Zoom Protection */
+html, body {
+  overscroll-behavior: none;
+}
+
+.topbar,
+.ribbon-container,
+.tab-bar,
+.statusbar,
+.read-mode-action-bar,
+.pdf-controls {
+  touch-action: pan-x manipulation;
+}
+
+body.doc-zoomed .editor-wrap,
+body.slide-deck-mode.doc-zoomed .editor-wrap {
+  overflow-x: auto !important;
+  overflow-y: auto !important;
+}
+
+#editorWrap,
+.editor-wrap {
+  touch-action: pan-x pan-y;
+}
+
 .topbar {
   background: var(--bg-secondary);
   border-bottom: 1px solid var(--border);

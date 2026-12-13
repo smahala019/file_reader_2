@@ -294,6 +294,14 @@
         const tx = db.transaction(this.STORE_NAME, 'readwrite');
         tx.objectStore(this.STORE_NAME).delete(name.toLowerCase());
       } catch (e) { }
+    },
+
+    async clear() {
+      try {
+        const db = await this.getDb();
+        const tx = db.transaction(this.STORE_NAME, 'readwrite');
+        tx.objectStore(this.STORE_NAME).clear();
+      } catch (e) { }
     }
   };
 
@@ -372,6 +380,14 @@
         const db = await this.getDb();
         const tx = db.transaction(this.STORE_NAME, 'readwrite');
         tx.objectStore(this.STORE_NAME).delete(docKey.toLowerCase());
+      } catch (e) { }
+    },
+
+    async clear() {
+      try {
+        const db = await this.getDb();
+        const tx = db.transaction(this.STORE_NAME, 'readwrite');
+        tx.objectStore(this.STORE_NAME).clear();
       } catch (e) { }
     }
   };
@@ -814,6 +830,7 @@
       list.unshift(entry);
       this.saveAll(list);
       this.render();
+      try { this.renderDropdown($('#recentTabsSearchInput')?.value || ''); } catch (_) { }
     },
 
     updateContent(name, newContent, newSize) {
@@ -827,6 +844,7 @@
         item.timestamp = Date.now();
         this.saveAll(list);
         this.render();
+        try { this.renderDropdown($('#recentTabsSearchInput')?.value || ''); } catch (_) { }
       } else {
         this.add({
           name: name,
@@ -840,19 +858,57 @@
     remove(id) {
       let list = this.getAll();
       const target = list.find(item => item.id === id);
-      if (target && (target.type === 'PDF' || target.name.toLowerCase().endsWith('.pdf'))) {
-        PdfStore.remove(target.name);
+      if (target) {
+        const normName = (target.name || '').toLowerCase();
+        // Synchronize removal across PdfStore, LayoutStore, FileLockStore, and matching open tabs
+        if (target.type === 'PDF' || normName.endsWith('.pdf')) {
+          PdfStore.remove(target.name);
+        }
+        LayoutStore.remove(target.name);
+        if (FileLockStore && typeof FileLockStore.unlock === 'function') {
+          FileLockStore.unlock(target.name);
+        }
+
+        const tabsApi = window.DocFlow?.UI?.Tabs;
+        if (tabsApi && Array.isArray(tabsApi.list)) {
+          const matchingTabs = tabsApi.list.filter(t => (t.name || '').toLowerCase() === normName);
+          matchingTabs.forEach(t => {
+            PdfStore.remove('tab-' + t.id);
+            PdfStore.remove('content-' + t.id);
+            LayoutStore.remove('tab-' + t.id);
+            LayoutStore.remove(t.id);
+            try { localStorage.removeItem('df-tab-' + t.id); } catch (_) { }
+            if (t.type === 'docx' || normName.endsWith('.docx') || normName.endsWith('.doc')) {
+              try { localStorage.removeItem('wordEditorDoc'); } catch (_) { }
+            }
+            if (typeof tabsApi.close === 'function') {
+              tabsApi.close(t.id, true);
+            }
+          });
+        }
       }
-      list = list.filter(item => item.id !== id);
+      list = list.filter(item => item.id !== id && (!target?.name || (item.name || '').toLowerCase() !== target.name.toLowerCase()));
       this.saveAll(list);
       this.render();
-      showToast('Removed from recent documents', 'info');
+      try { this.renderDropdown($('#recentTabsSearchInput')?.value || ''); } catch (_) { }
+      showToast('Removed file from home and all internal sections', 'info');
     },
 
     clear() {
+      const all = this.getAll();
+      all.forEach(item => {
+        if (item?.name) {
+          PdfStore.remove(item.name);
+          LayoutStore.remove(item.name);
+          FileLockStore.unlock?.(item.name);
+        }
+      });
+      PdfStore.clear?.();
+      LayoutStore.clear?.();
+      try { localStorage.removeItem('wordEditorDoc'); } catch (_) { }
       localStorage.removeItem(this.KEY);
       this.render();
-      try { this.renderDropdown(); } catch (_) { }
+      try { this.renderDropdown($('#recentTabsSearchInput')?.value || ''); } catch (_) { }
     },
 
     clearAll() {
@@ -1289,7 +1345,10 @@
       $('#saveDropdown')?.classList.remove('show');
       $('#ribbonSaveDropdown')?.classList.remove('show');
       window.DocFlow.UI?.closeAllPopovers?.();
-      document.body.classList.remove('reading-mode');
+      document.body.classList.remove('reading-mode', 'doc-zoomed');
+      if (currentZoom !== 100 && typeof setEditorZoom === 'function') {
+        setEditorZoom(100, { quiet: true });
+      }
       $('#tabBar')?.classList.remove('visible');
       document.body.classList.remove('slide-deck-mode', 'docx-mode');
       const pptSidebar = $('#pptxSlideSidebar');
@@ -1742,7 +1801,7 @@
                   card.appendChild(p);
                 }
                 if (!document.body.classList.contains('reading-mode')) {
-                  try { card.focus({ preventScroll: true }); } catch (_) {}
+                  try { card.focus({ preventScroll: true }); } catch (_) { }
                 }
                 const range = document.createRange();
                 range.selectNodeContents(card);
@@ -2228,21 +2287,146 @@
     }
   }
 
-  // Zoom Management
+  // Zoom Management (Document-only scaling; never zooms app shell)
   let currentZoom = 100;
-  function setEditorZoom(val) {
-    currentZoom = Math.min(200, Math.max(50, val));
+  function setEditorZoom(val, opts = {}) {
+    currentZoom = Math.min(300, Math.max(50, Math.round(Number(val) || 100)));
+    const scale = currentZoom / 100;
+    const isDocx = document.body.classList.contains('docx-mode');
+    const edWrap = $('#editorWrap');
     const page = $('.editor-page');
-    if (page) {
-      page.style.transform = `scale(${currentZoom / 100})`;
-      page.style.transformOrigin = 'top center';
-    }
-    if (document.body.classList.contains('docx-mode') && window.DocEditor?.setZoom) {
+    const excelTable = page ? page.querySelector('.excel-grid-table') : null;
+
+    document.body.classList.toggle('doc-zoomed', currentZoom !== 100);
+
+    if (isDocx && window.DocEditor?.setZoom) {
       window.DocEditor.setZoom(currentZoom);
+    } else if (excelTable && (isExcelExtensionDoc() || edWrap?.classList.contains('is-excel-mode'))) {
+      if (page) {
+        page.style.transform = '';
+        page.style.transformOrigin = '';
+        page.style.marginBottom = '';
+      }
+      excelTable.style.transform = scale === 1 ? '' : `scale(${scale})`;
+      excelTable.style.transformOrigin = 'top left';
+    } else if (page) {
+      if (scale === 1) {
+        page.style.transform = '';
+        page.style.transformOrigin = '';
+        page.style.marginBottom = '';
+        page.style.marginRight = '';
+      } else {
+        const wrapW = edWrap ? edWrap.clientWidth : window.innerWidth;
+        const baseW = page.offsetWidth || wrapW;
+        const baseH = page.offsetHeight || 0;
+        const overflowsX = (baseW * scale) > (wrapW - 16);
+        page.style.transform = `scale(${scale})`;
+        page.style.transformOrigin = overflowsX ? 'top left' : 'top center';
+        page.style.marginBottom = baseH > 0 ? `${Math.round(baseH * (scale - 1))}px` : '';
+        page.style.marginRight = overflowsX ? `${Math.max(0, Math.round(baseW * (scale - 1)))}px` : '';
+      }
     }
+
     const label = $('#editorZoomLabel');
     if (label) label.textContent = `${currentZoom}%`;
-    showToast(`Zoom: ${currentZoom}%`, 'info');
+    if (!opts || !opts.quiet) {
+      showToast(currentZoom === 100 ? 'Restored zoom to 100%' : `Zoom: ${currentZoom}%`, 'info');
+    }
+  }
+
+  // Document-Only Mobile Pinch-to-Zoom for PDF, DOCX, Rich Editor & Read Mode
+  function initMobilePinchZoom() {
+    if (window._dfPinchZoomInit) return;
+    window._dfPinchZoomInit = true;
+
+    let pinchActive = false;
+    let pinchKind = '';
+    let startDist = 0;
+    let startZoom = 100;
+    let liveZoom = 100;
+
+    const getTouchDist = (t1, t2) => Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+
+    const isInsideDocSurface = (el) => {
+      if (!el || !el.closest) return '';
+      if (el.closest('.topbar, .ribbon-container, .tab-bar, .statusbar, .read-mode-action-bar, .pdf-controls, .modal-overlay, .pptx-slide-sidebar')) {
+        return '';
+      }
+      const mode = window.DocFlow?.currentMode;
+      if (mode === 'view' && el.closest('#pdfWrap')) return 'pdf';
+      if (document.body.classList.contains('docx-mode') && el.closest('#wordpageApp .workspace')) return 'docx';
+      if (mode === 'edit' && el.closest('#editorWrap')) return 'editor';
+      return '';
+    };
+
+    const getActivePdfZoom = () => window.DocFlow?.PDF?.getZoomPct?.() || 100;
+    const getActiveDocxZoom = () => window.DocEditor?.getZoom?.() || currentZoom || 100;
+
+    document.addEventListener('touchstart', (e) => {
+      if (!e.touches || e.touches.length !== 2) return;
+      const surface = isInsideDocSurface(e.target);
+      if (!surface) return;
+      e.preventDefault();
+      pinchActive = true;
+      window._dfPinchZooming = true;
+      pinchKind = surface;
+      startDist = Math.max(10, getTouchDist(e.touches[0], e.touches[1]));
+      if (surface === 'pdf') startZoom = getActivePdfZoom();
+      else if (surface === 'docx') startZoom = getActiveDocxZoom();
+      else startZoom = currentZoom || 100;
+      liveZoom = startZoom;
+    }, { capture: true, passive: false });
+
+    document.addEventListener('touchmove', (e) => {
+      if (!pinchActive || !e.touches || e.touches.length !== 2) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const curDist = Math.max(10, getTouchDist(e.touches[0], e.touches[1]));
+      const ratio = curDist / startDist;
+      if (pinchKind === 'pdf') {
+        liveZoom = Math.min(400, Math.max(25, Math.round(startZoom * ratio)));
+        const pagesEl = $('#pdfPages');
+        if (pagesEl) {
+          const relScale = liveZoom / Math.max(1, startZoom);
+          pagesEl.style.transform = `scale(${relScale})`;
+          pagesEl.style.transformOrigin = 'top center';
+        }
+        const infoEl = $('#pdfZoomInfo');
+        if (infoEl) infoEl.textContent = `${liveZoom}%`;
+        const ribEl = $('#pdfRibbonZoomLabel');
+        if (ribEl) ribEl.textContent = `${liveZoom}%`;
+      } else {
+        liveZoom = Math.min(300, Math.max(50, Math.round(startZoom * ratio)));
+        setEditorZoom(liveZoom, { quiet: true });
+      }
+    }, { capture: true, passive: false });
+
+    const finishPinch = (e) => {
+      if (!pinchActive) return;
+      if (e && e.touches && e.touches.length >= 2) return;
+      pinchActive = false;
+      window._dfPinchZooming = false;
+      if (pinchKind === 'pdf') {
+        const pagesEl = $('#pdfPages');
+        if (pagesEl) {
+          pagesEl.style.transform = '';
+          pagesEl.style.transformOrigin = '';
+        }
+        if (Math.abs(liveZoom - startZoom) >= 2) {
+          window.DocFlow?.PDF?.setPdfZoom?.(liveZoom, { quiet: true });
+        } else {
+          const infoEl = $('#pdfZoomInfo');
+          if (infoEl) infoEl.textContent = `${getActivePdfZoom()}%`;
+        }
+      }
+    };
+
+    document.addEventListener('touchend', finishPinch, { capture: true, passive: true });
+    document.addEventListener('touchcancel', finishPinch, { capture: true, passive: true });
+
+    // Guard against iOS/WebKit Safari outer viewport gesture zooming
+    document.addEventListener('gesturestart', (e) => { e.preventDefault(); }, { passive: false });
+    document.addEventListener('gesturechange', (e) => { e.preventDefault(); }, { passive: false });
   }
 
   // Document Statistics
@@ -3641,9 +3825,9 @@
       editor.classList.remove('is-pptx-deck');
       editor.querySelectorAll('.pptx-slide-wrapper').forEach(w => w.style.display = '');
       if (window.DocFlow.currentMode === 'edit' &&
-          !document.body.classList.contains('reading-mode') &&
-          !(typeof isDocLocked === 'function' && isDocLocked()) &&
-          !editor.querySelector('.excel-spreadsheet-container')) {
+        !document.body.classList.contains('reading-mode') &&
+        !(typeof isDocLocked === 'function' && isDocLocked()) &&
+        !editor.querySelector('.excel-spreadsheet-container')) {
         editor.contentEditable = 'true';
       }
       return;
@@ -3762,7 +3946,7 @@
         if (activeThumb) {
           try {
             activeThumb.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
-          } catch (_) {}
+          } catch (_) { }
         }
       }
     }
@@ -4187,7 +4371,7 @@
           pre.selectNodeContents(editBox);
           pre.setEnd(sel.getRangeAt(0).startContainer, sel.getRangeAt(0).startOffset);
           caretOffset = pre.toString().length;
-        } catch (_) {}
+        } catch (_) { }
       }
       card._lastFitState = { boxIndex, html: editBox.innerHTML, caretOffset };
     };
@@ -4224,7 +4408,7 @@
         const s = window.getSelection();
         s?.removeAllRanges();
         s?.addRange(r);
-      } catch (_) {}
+      } catch (_) { }
       return true;
     };
 
@@ -4248,7 +4432,7 @@
         card.innerHTML = '<p><br></p>';
       }
       const focusNode = card.querySelector('p, div, h1, h2, h3, h4, li') || card;
-      try { card.focus({ preventScroll: true }); } catch (_) {}
+      try { card.focus({ preventScroll: true }); } catch (_) { }
       const s = window.getSelection();
       if (s) {
         try {
@@ -4257,7 +4441,7 @@
           r.collapse(true);
           s.removeAllRanges();
           s.addRange(r);
-        } catch (_) {}
+        } catch (_) { }
       }
     };
 
@@ -4268,7 +4452,7 @@
         return r.commonAncestorContainer.contains(card);
       }
       if (r.startContainer === card && r.startOffset === 0 &&
-          r.endContainer === card && r.endOffset >= card.childNodes.length) {
+        r.endContainer === card && r.endOffset >= card.childNodes.length) {
         return true;
       }
       const norm = (str) => (str || '').replace(/[\u200B\u00A0\s]/g, '');
@@ -4324,7 +4508,7 @@
           if (hasTextAfter) return false;
           return !frag.querySelector('img, svg, canvas, table, hr, div, li');
         }
-      } catch (_) {}
+      } catch (_) { }
       return false;
     };
 
@@ -4783,7 +4967,7 @@
         requestAnimationFrame(() => {
           try {
             activeEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-          } catch (_) {}
+          } catch (_) { }
         });
       }
     };
@@ -6260,9 +6444,9 @@
 
     // Prevent mobile/desktop virtual keyboard from staying open or re-opening during Slide Show
     if (document.activeElement && document.activeElement !== document.body && typeof document.activeElement.blur === 'function') {
-      try { document.activeElement.blur(); } catch (_) {}
+      try { document.activeElement.blur(); } catch (_) { }
     }
-    try { window.getSelection()?.removeAllRanges(); } catch (_) {}
+    try { window.getSelection()?.removeAllRanges(); } catch (_) { }
     editor.inert = true;
 
     slideShowSlides = slideCards.map(c => {
@@ -6304,8 +6488,8 @@
     overlay.classList.add('show');
     try {
       document.querySelectorAll('#toastContainer .toast:not(.toast-error)').forEach(t => t.remove());
-    } catch (_) {}
-    try { overlay.focus({ preventScroll: true }); } catch (_) {}
+    } catch (_) { }
+    try { overlay.focus({ preventScroll: true }); } catch (_) { }
     showSlideShowIndex(startIdx);
     showSlideShowControls();
 
@@ -9096,7 +9280,7 @@
             e.preventDefault();
           }
           if (document.activeElement && (document.activeElement.isContentEditable || document.activeElement.closest?.('#editor, [contenteditable="true"]'))) {
-            try { document.activeElement.blur(); } catch (_) {}
+            try { document.activeElement.blur(); } catch (_) { }
           }
         }
       };
@@ -9133,7 +9317,7 @@
             e.preventDefault();
           }
           if (document.activeElement && (document.activeElement.isContentEditable || document.activeElement.closest?.('#editor, [contenteditable="true"]'))) {
-            try { document.activeElement.blur(); } catch (_) {}
+            try { document.activeElement.blur(); } catch (_) { }
           }
         }
       };
@@ -9452,7 +9636,7 @@
         e.preventDefault();
         e.stopPropagation();
         if (document.activeElement && (document.activeElement.isContentEditable || document.activeElement.closest?.('#editor, [contenteditable="true"]'))) {
-          try { document.activeElement.blur(); } catch (_) {}
+          try { document.activeElement.blur(); } catch (_) { }
         }
         const headerOrFooter = delBtn.closest('.doc-header-area, .doc-footer-area, .df-page-header, .df-page-footer');
         if (headerOrFooter) {
@@ -11468,7 +11652,7 @@
     $('#slideshowOverlay')?.addEventListener('click', e => {
       if (e.target.closest('.slideshow-controls')) return;
       if (document.activeElement && document.activeElement !== $('#slideshowOverlay') && typeof document.activeElement.blur === 'function') {
-        try { document.activeElement.blur(); } catch (_) {}
+        try { document.activeElement.blur(); } catch (_) { }
       }
       showSlideShowControls();
     });
@@ -11549,7 +11733,7 @@
       window.DocFlow?.ImageManager?.deselectImage?.();
       window.DocFlow?.ImageManager?.deselectLine?.();
       if (document.activeElement && typeof document.activeElement.blur === 'function') {
-        try { document.activeElement.blur(); } catch (_) {}
+        try { document.activeElement.blur(); } catch (_) { }
       }
       disableEditingInReadMode();
       showToast('Reading Mode: ON (Document editing disabled. Press Esc to exit)', 'info');
@@ -12370,7 +12554,8 @@
       // Read Markdown content
       const pre = ed.querySelector('pre.md-code-view');
       const raw = pre ? (pre.innerText || pre.textContent || '') : (ed.innerText || ed.textContent || '');
-      if (raw.trim()) { window.DocFlow.Editor?.saveSnapshot?.();
+      if (raw.trim()) {
+        window.DocFlow.Editor?.saveSnapshot?.();
         // Clean and normalize Markdown
         const cleaned = cleanMarkdown(raw);
         // Update the editor content
@@ -12378,7 +12563,7 @@
         // Notify the editor and save the updated state
         window.DocFlow.Editor?.notifyChange?.();
         window.DocFlow.Editor?.saveSnapshot?.();
-        showToast('Markdown cleaned, formatted and normalized','success');
+        showToast('Markdown cleaned, formatted and normalized', 'success');
       } else {
         showToast('No Markdown content to clean', 'info');
       }
@@ -14318,6 +14503,8 @@
     } else {
       applyPersistedLayoutSettings(null);
     }
+
+    initMobilePinchZoom();
 
     // 8. Save before window unloads
     window.addEventListener('beforeunload', () => {

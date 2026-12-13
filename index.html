@@ -3,7 +3,7 @@
 
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content">
   <title>DocFlow — Modern Document Reader & Editor</title>
   <link rel="icon"
     href="https://static.vecteezy.com/system/resources/thumbnails/019/514/650/small_2x/letter-s-logo-design-for-business-and-company-identity-with-luxury-concept-free-vector.jpg"
@@ -289,6 +289,18 @@
     #wordpageApp .workspace-inner { align-items: flex-start; padding: 14px 12px 30px; }
   }
 
+  #wordpageApp .page-header,
+  #wordpageApp .page-footer,
+  #wordpageApp .page-num-display,
+  #wordpageApp .hf-area[contenteditable="false"] {
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  #wordpageApp .hf-area[contenteditable="true"] {
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
   /* Mobile Word Editor View — matches real A4 38-39 line capacity and scales with chosen Paper Size */
   @media screen and (max-width: 768px) {
     #wordpageApp {
@@ -298,9 +310,14 @@
       --gap: 12px;
     }
     #wordpageApp .workspace {
-      overflow-x: hidden;
+      overflow-x: auto;
       overflow-y: auto;
       -webkit-overflow-scrolling: touch;
+      touch-action: pan-x pan-y;
+    }
+    #wordpageApp.docx-zoomed .workspace {
+      overflow-x: auto !important;
+      overflow-y: auto !important;
     }
     #wordpageApp .workspace-inner {
       padding: 10px 8px 24px;
@@ -3646,6 +3663,21 @@
               style="color:#e11d48;"></i> Delete Page</button>
         </div>
       </div>
+      <!-- PDF Zoom Controls -->
+      <div class="ribbon-group">
+        <div class="ribbon-row">
+          <button class="fmt-btn" id="pdfRibbonZoomOutBtn" title="Zoom Out PDF"><i
+              class="fas fa-magnifying-glass-minus"></i></button>
+          <span id="pdfRibbonZoomLabel"
+            style="font-size:11px;font-weight:600;color:var(--text-primary);min-width:38px;text-align:center;">100%</span>
+          <button class="fmt-btn" id="pdfRibbonZoomInBtn" title="Zoom In PDF"><i
+              class="fas fa-magnifying-glass-plus"></i></button>
+        </div>
+        <div class="ribbon-row">
+          <button class="fmt-btn with-text" id="pdfRibbonZoomResetBtn" title="Restore PDF Zoom to 100%"><i
+              class="fas fa-rotate"></i> Restore 100%</button>
+        </div>
+      </div>
     </div>
 
     <!-- 9. MARKDOWN RIBBON PANEL (MD Tools & Live Preview) -->
@@ -4171,6 +4203,14 @@
             class="fas fa-chevron-left"></i></button>
         <span class="page-info" id="pdfPageInfo">Page 1 / 1</span>
         <button id="pdfNext" title="Next Page" aria-label="Next page"><i class="fas fa-chevron-right"></i></button>
+        <div class="tool-sep" style="height:18px;"></div>
+        <button id="pdfZoomOutBtn" title="Zoom Out PDF" aria-label="Zoom Out PDF"><i
+            class="fas fa-magnifying-glass-minus"></i></button>
+        <span class="zoom-info" id="pdfZoomInfo">100%</span>
+        <button id="pdfZoomInBtn" title="Zoom In PDF" aria-label="Zoom In PDF"><i
+            class="fas fa-magnifying-glass-plus"></i></button>
+        <button class="pdf-ctrl-btn" id="pdfZoomResetBtn" title="Restore PDF Zoom to 100%" aria-label="Restore 100% Zoom"><i
+            class="fas fa-rotate"></i> <span>Restore 100%</span></button>
         <div class="tool-sep" style="height:18px;"></div>
         <button class="pdf-ctrl-btn" id="pdfFindBtn" title="Find in PDF (Ctrl+F)"><i class="fas fa-magnifying-glass"
             style="color:#0284c7;"></i> <span>Find</span></button>
@@ -7745,6 +7785,300 @@
      ================================================================ */
   let lastObservedWsWidth = 0;
 
+  function selectAllDocxPages(){
+    if (!isDocxMode() || !pageEls.length) return false;
+    const firstF = pageEls[0]?.querySelector('.doc-flow');
+    const lastF = pageEls[pageEls.length - 1]?.querySelector('.doc-flow');
+    if (!firstF || !lastF) return false;
+    const r = document.createRange();
+    r.setStart(firstF, 0);
+    r.setEnd(lastF, lastF.childNodes.length);
+    const sel = window.getSelection();
+    if (sel){
+      sel.removeAllRanges();
+      sel.addRange(r);
+    }
+    updateCaretInfo();
+    return true;
+  }
+
+  function rangeCoversEntireFlow(range, flow){
+    if (!range || !flow) return false;
+    const flowText = (flow.textContent || '').replace(/[\u200B\r\n\s]+/g, '');
+    if (!flowText) return false;
+    try {
+      const pre = document.createRange();
+      pre.setStart(flow, 0);
+      pre.setEnd(range.startContainer, range.startOffset);
+      if (pre.toString().replace(/[\u200B\r\n\s]+/g, '').length > 0) return false;
+
+      const post = document.createRange();
+      post.setStart(range.endContainer, range.endOffset);
+      post.setEnd(flow, flow.childNodes.length);
+      if (post.toString().replace(/[\u200B\r\n\s]+/g, '').length > 0) return false;
+      return true;
+    } catch(_){
+      return false;
+    }
+  }
+
+  let lastDocxTouchMoveAt = 0;
+  let lastDocxSelSnapshot = null;
+  let isApplyingDocxSelectAll = false;
+
+  function setupMobileDocxSelectionEnhancements(ws){
+    if (!ws || ws._docxMobSelBound) return;
+    ws._docxMobSelBound = true;
+
+    let dragExtendingCrossPage = false;
+    let dragAnchorNode = null;
+    let dragAnchorOffset = 0;
+    let dragStartScrollTop = 0;
+    let crossPageEdgeRaf = null;
+    let activeTouchY = 0;
+    let activeTouchX = 0;
+
+    const getCaretAtPoint = (x, y) => {
+      if (document.caretRangeFromPoint) {
+        return document.caretRangeFromPoint(x, y);
+      }
+      if (document.caretPositionFromPoint) {
+        const pos = document.caretPositionFromPoint(x, y);
+        if (pos && pos.offsetNode) {
+          const r = document.createRange();
+          r.setStart(pos.offsetNode, pos.offset);
+          r.collapse(true);
+          return r;
+        }
+      }
+      return null;
+    };
+
+    const isNearSelectionHandle = (sel, x, y) => {
+      if (!sel || !sel.rangeCount || sel.isCollapsed) return false;
+      try {
+        const r = sel.getRangeAt(0);
+        const rects = r.getClientRects();
+        for (let i = 0; i < rects.length; i++){
+          const rc = rects[i];
+          if (x >= rc.left - 34 && x <= rc.right + 34 && y >= rc.top - 34 && y <= rc.bottom + 34){
+            return true;
+          }
+        }
+        const br = r.getBoundingClientRect();
+        return br.width > 0 && x >= br.left - 34 && x <= br.right + 34 && y >= br.top - 34 && y <= br.bottom + 42;
+      } catch(_){
+        return false;
+      }
+    };
+
+    const extendSelectionToClientPoint = (x, y) => {
+      if (!dragAnchorNode || !dragAnchorNode.isConnected) return;
+      const sel = window.getSelection();
+      if (!sel) return;
+      let hit = getCaretAtPoint(x, y);
+      let targetFlow = null;
+      if (hit) {
+        const anc = hit.startContainer.nodeType === 1 ? hit.startContainer : hit.startContainer.parentElement;
+        targetFlow = anc?.closest?.('#wordpageApp .doc-flow') || null;
+      }
+      if (!targetFlow) {
+        // Fallback when pointer crosses the gap between pages: pick nearest page flow vertically
+        for (let i = 0; i < pageEls.length; i++){
+          const f = pageEls[i]?.querySelector('.doc-flow');
+          if (!f) continue;
+          const pgRect = pageEls[i].getBoundingClientRect();
+          if (y >= pgRect.top - 24 && y <= pgRect.bottom + 24){
+            targetFlow = f;
+            const fr = f.getBoundingClientRect();
+            const clampedY = Math.max(fr.top + 4, Math.min(y, fr.bottom - 4));
+            const clampedX = Math.max(fr.left + 4, Math.min(x, fr.right - 4));
+            hit = getCaretAtPoint(clampedX, clampedY);
+            if (hit) {
+              const hAnc = hit.startContainer.nodeType === 1 ? hit.startContainer : hit.startContainer.parentElement;
+              if (!hAnc?.closest?.('#wordpageApp .doc-flow')) hit = null;
+            }
+            break;
+          }
+        }
+      }
+      if (!targetFlow) return;
+      try {
+        if (hit) {
+          sel.setBaseAndExtent(dragAnchorNode, dragAnchorOffset, hit.startContainer, hit.startOffset);
+        } else {
+          const anchorFlow = getAncestorFlow(dragAnchorNode);
+          const anchorIdx = getFlowPageIndex(anchorFlow);
+          const targetIdx = getFlowPageIndex(targetFlow);
+          if (targetIdx >= anchorIdx) {
+            sel.setBaseAndExtent(dragAnchorNode, dragAnchorOffset, targetFlow, targetFlow.childNodes.length);
+          } else {
+            sel.setBaseAndExtent(dragAnchorNode, dragAnchorOffset, targetFlow, 0);
+          }
+        }
+        updateCaretInfo();
+      } catch(_){}
+    };
+
+    const stopEdgeScroll = () => {
+      if (crossPageEdgeRaf) {
+        cancelAnimationFrame(crossPageEdgeRaf);
+        crossPageEdgeRaf = null;
+      }
+    };
+
+    ws.addEventListener('touchstart', (e) => {
+      if (!isDocxMode() || !e.touches || e.touches.length !== 1 || window._dfPinchZooming) {
+        dragExtendingCrossPage = false;
+        stopEdgeScroll();
+        return;
+      }
+      const t = e.touches[0];
+      activeTouchX = t.clientX;
+      activeTouchY = t.clientY;
+      dragStartScrollTop = ws.scrollTop;
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0 && !sel.isCollapsed) {
+        const aEl = sel.anchorNode?.nodeType === 1 ? sel.anchorNode : sel.anchorNode?.parentElement;
+        const aFlow = aEl?.closest?.('#wordpageApp .doc-flow');
+        if (aFlow && isNearSelectionHandle(sel, t.clientX, t.clientY)) {
+          dragExtendingCrossPage = true;
+          dragAnchorNode = sel.anchorNode;
+          dragAnchorOffset = sel.anchorOffset;
+        } else {
+          dragExtendingCrossPage = false;
+        }
+      } else {
+        dragExtendingCrossPage = false;
+      }
+    }, { capture: true, passive: true });
+
+    ws.addEventListener('touchmove', (e) => {
+      if (!isDocxMode()) return;
+      if (e.touches && e.touches.length >= 2) {
+        dragExtendingCrossPage = false;
+        stopEdgeScroll();
+        return;
+      }
+      lastDocxTouchMoveAt = Date.now();
+      if (!e.touches || !e.touches[0]) return;
+      const t = e.touches[0];
+      activeTouchX = t.clientX;
+      activeTouchY = t.clientY;
+
+      if (!dragExtendingCrossPage) return;
+
+      extendSelectionToClientPoint(t.clientX, t.clientY);
+
+      const wsRect = ws.getBoundingClientRect();
+      const edgeBand = 64;
+      if (t.clientY > wsRect.bottom - edgeBand || t.clientY < wsRect.top + edgeBand) {
+        const dir = (t.clientY > wsRect.bottom - edgeBand) ? 1 : -1;
+        if (!crossPageEdgeRaf) {
+          const tick = () => {
+            if (!dragExtendingCrossPage || !isDocxMode() || window._dfPinchZooming) {
+              stopEdgeScroll();
+              return;
+            }
+            ws.scrollTop += dir * 4;
+            extendSelectionToClientPoint(activeTouchX, activeTouchY);
+            crossPageEdgeRaf = requestAnimationFrame(tick);
+          };
+          crossPageEdgeRaf = requestAnimationFrame(tick);
+        }
+      } else {
+        stopEdgeScroll();
+      }
+    }, { capture: true, passive: true });
+
+    const endTouch = () => {
+      dragExtendingCrossPage = false;
+      stopEdgeScroll();
+    };
+    ws.addEventListener('touchend', endTouch, { capture: true, passive: true });
+    ws.addEventListener('touchcancel', endTouch, { capture: true, passive: true });
+
+    // Intercept native OS/context-menu "Select All" in mobile DOCX mode so it selects across ALL pages
+    document.addEventListener('selectionchange', () => {
+      if (!isDocxMode() || isApplyingDocxSelectAll || dragExtendingCrossPage) return;
+      const sel = window.getSelection();
+      if (!sel || !sel.rangeCount) {
+        lastDocxSelSnapshot = null;
+        return;
+      }
+      const range = sel.getRangeAt(0);
+      const startAnc = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+      const endAnc = range.endContainer.nodeType === 1 ? range.endContainer : range.endContainer.parentElement;
+      if (startAnc?.closest?.('.hf-area') || endAnc?.closest?.('.hf-area')) return;
+
+      const startFlow = startAnc?.closest?.('#wordpageApp .doc-flow') || null;
+      const endFlow = endAnc?.closest?.('#wordpageApp .doc-flow') || null;
+      const selectedStr = range.toString().replace(/[\u200B\r\n]+/g, ' ').trim();
+      const wsEl = document.getElementById('workspace');
+
+      if (pageEls.length > 1 && !range.collapsed && (!startFlow || !endFlow) && wsEl && wsEl.contains(range.commonAncestorContainer)) {
+        const ae = document.activeElement;
+        if (!ae || !ae.closest?.('input, textarea, .modal-overlay')) {
+          isApplyingDocxSelectAll = true;
+          try {
+            selectAllDocxPages();
+          } finally {
+            isApplyingDocxSelectAll = false;
+          }
+          return;
+        }
+      }
+
+      if (pageEls.length > 1 && startFlow && startFlow === endFlow && !range.collapsed) {
+        const flowNorm = (startFlow.textContent || '').replace(/[\u200B\r\n]+/g, ' ').trim();
+        const isWholeSingleFlow = rangeCoversEntireFlow(range, startFlow);
+        if (isWholeSingleFlow && flowNorm.length > 0) {
+          const prev = lastDocxSelSnapshot;
+          const msSinceTouchMove = Date.now() - lastDocxTouchMoveAt;
+          const prevSameFlow = prev && prev.flow === startFlow;
+          const prevLen = prevSameFlow ? prev.len : 0;
+          const wordsCount = flowNorm.split(/\s+/).filter(Boolean).length;
+          const atomicSelectAllJump = !prev || (
+            !prev.wasFullFlow &&
+            prevLen < Math.max(flowNorm.length * 0.9, flowNorm.length - 1) &&
+            msSinceTouchMove > 100 &&
+            !(wordsCount <= 1 && prevSameFlow && prev.collapsed)
+          );
+          if (atomicSelectAllJump) {
+            isApplyingDocxSelectAll = true;
+            try {
+              selectAllDocxPages();
+              const updatedSel = window.getSelection();
+              const updatedRange = updatedSel && updatedSel.rangeCount ? updatedSel.getRangeAt(0) : null;
+              lastDocxSelSnapshot = {
+                flow: startFlow,
+                len: updatedRange ? updatedRange.toString().trim().length : flowNorm.length,
+                collapsed: false,
+                wasFullFlow: true
+              };
+            } finally {
+              isApplyingDocxSelectAll = false;
+            }
+            return;
+          }
+        }
+        lastDocxSelSnapshot = {
+          flow: startFlow,
+          len: selectedStr.length,
+          collapsed: false,
+          wasFullFlow: isWholeSingleFlow
+        };
+      } else {
+        lastDocxSelSnapshot = {
+          flow: startFlow,
+          len: selectedStr.length,
+          collapsed: range.collapsed,
+          wasFullFlow: false
+        };
+      }
+    });
+  }
+
   function bindDocEvents(){
     const ws = document.getElementById('workspace');
     if (!ws) return;
@@ -7758,6 +8092,7 @@
     ws.addEventListener('click', onDocClick, true);
     ws.addEventListener('mouseup', updateCaretInfo, true);
     ws.addEventListener('keyup', updateCaretInfo, true);
+    setupMobileDocxSelectionEnhancements(ws);
 
     if (window.ResizeObserver){
       const ro = new ResizeObserver(()=>{
@@ -7803,6 +8138,14 @@
   }
 
   function onDocBeforeInput(e){
+    if (e.inputType === 'selectAll' && isDocxMode()){
+      const hfTarget = e.target?.closest?.('.hf-area');
+      if (!hfTarget && pageEls.length > 1){
+        e.preventDefault();
+        selectAllDocxPages();
+        return;
+      }
+    }
     if (isReadOnlyDocx()){
       e.preventDefault();
       return;
@@ -8118,22 +8461,10 @@
     if (e.ctrlKey || e.metaKey){
       const ck = (e.key || '').toLowerCase();
       if (ck === 'a' && !e.shiftKey && !e.altKey){
-        if (pageEls.length > 1){
-          const firstF = pageEls[0]?.querySelector('.doc-flow');
-          const lastF = pageEls[pageEls.length - 1]?.querySelector('.doc-flow');
-          if (firstF && lastF){
-            e.preventDefault();
-            e.stopPropagation();
-            const r = document.createRange();
-            r.setStart(firstF, 0);
-            r.setEnd(lastF, lastF.childNodes.length);
-            const sel = window.getSelection();
-            if (sel){
-              sel.removeAllRanges();
-              sel.addRange(r);
-            }
-            return;
-          }
+        if (pageEls.length > 1 && selectAllDocxPages()){
+          e.preventDefault();
+          e.stopPropagation();
+          return;
         }
       }
       if (e.key === 'z' && !e.shiftKey){
@@ -8893,16 +9224,40 @@
       if (wp) wp.classList.toggle('dir-rtl', !!isRtl);
     },
     setZoom: (pct)=>{
+      const wp = document.getElementById('wordpageApp');
+      const ws = document.getElementById('workspace');
       const inner = document.getElementById('workspaceInner');
       if (!inner) return;
-      const scale = Math.max(50, Math.min(200, Number(pct) || 100)) / 100;
-      inner.style.transform = scale === 1 ? '' : `scale(${scale})`;
-      inner.style.transformOrigin = 'top center';
+      const clamped = Math.max(50, Math.min(300, Math.round(Number(pct) || 100)));
+      const scale = clamped / 100;
+      inner._docZoomPct = clamped;
+      if (wp) wp.classList.toggle('docx-zoomed', clamped !== 100);
+      if (clamped === 100) {
+        inner.style.transform = '';
+        inner.style.transformOrigin = '';
+        inner.style.marginBottom = '';
+        inner.style.marginRight = '';
+        inner.style.width = '';
+        return;
+      }
+      const wsW = ws ? ws.clientWidth : window.innerWidth;
+      const baseW = inner.scrollWidth || inner.offsetWidth || wsW;
+      const baseH = inner.scrollHeight || inner.offsetHeight || 0;
+      const overflowsX = (baseW * scale) > (wsW - 4);
+      inner.style.transformOrigin = overflowsX ? 'top left' : 'top center';
+      inner.style.transform = `scale(${scale})`;
+      inner.style.marginBottom = baseH > 0 ? `${Math.round(baseH * (scale - 1))}px` : '';
+      inner.style.marginRight = overflowsX ? `${Math.max(0, Math.round(baseW * (scale - 1)))}px` : '';
+    },
+    getZoom: ()=>{
+      const inner = document.getElementById('workspaceInner');
+      return (inner && inner._docZoomPct) ? inner._docZoomPct : 100;
     },
     updateCounts: ()=>{
       updateWordCount();
       updateStatus();
     },
+    selectAll: selectAllDocxPages,
     updateCaret: updateCaretInfo,
     isActive: isDocxMode
   };

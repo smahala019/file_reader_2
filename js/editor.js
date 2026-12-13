@@ -7715,12 +7715,21 @@
     initMobileScrollControl();
   }
 
-  // Mobile Smooth Text Selection Autoscroll & Unwanted Auto-Scroll Prevention (e.txt Issues 1 & 2)
+  // Mobile Smooth Text Selection Autoscroll & Unwanted Auto-Scroll Prevention (e.txt Issues 1 & 2, u.txt Issue 3)
   function initMobileScrollControl() {
     const editorWrap = document.getElementById('editorWrap');
     if (!editorWrap || !editor) return;
 
-    let userManualScrollTop = editorWrap.scrollTop;
+    const getActiveScrollContainer = () => isDocxActive() ? (document.getElementById('workspace') || editorWrap) : editorWrap;
+    const isNodeInActiveScrollDoc = (node) => {
+      if (!node) return false;
+      const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+      if (!el) return false;
+      if (isDocxActive()) return !!el.closest('#workspace .doc-flow');
+      return !!(editor && (editor.contains(el) || editor === el));
+    };
+
+    let userManualScrollTop = getActiveScrollContainer().scrollTop;
     let isManualTouchScrolling = false;
     let isApplyingControlledScroll = false;
     let touchStartY = 0;
@@ -7728,41 +7737,58 @@
     let lockAutoScrollUntil = 0;
     let isSelectingOrDraggingSelection = false;
     let selectionEdgeScrollRaf = null;
-    let lastControlledScrollTop = editorWrap.scrollTop;
+    let activeEdgeScroller = null;
+    let lastControlledScrollTop = getActiveScrollContainer().scrollTop;
 
     // Track touch interactions
     document.addEventListener('touchstart', e => {
-      if (!isMobileView() || !e.touches || !e.touches[0]) return;
+      if (!isMobileView() || !e.touches || e.touches.length >= 2 || !e.touches[0] || window._dfPinchZooming) {
+        isSelectingOrDraggingSelection = false;
+        stopGentleSelectionEdgeScroll();
+        return;
+      }
+      const scroller = getActiveScrollContainer();
       const t = e.touches[0];
       touchStartY = t.clientY;
       touchStartX = t.clientX;
       isManualTouchScrolling = false;
 
       const sel = window.getSelection();
-      const hasRange = sel && sel.rangeCount > 0 && !sel.isCollapsed && editor.contains(sel.anchorNode);
+      const hasRange = sel && sel.rangeCount > 0 && !sel.isCollapsed && isNodeInActiveScrollDoc(sel.anchorNode);
 
       if (hasRange) {
-        isSelectingOrDraggingSelection = true;
+        const scRect = scroller.getBoundingClientRect();
+        const nearViewportEdge = t.clientY < scRect.top + 80 || t.clientY > scRect.bottom - 80;
+        let nearSelRect = false;
+        try {
+          const br = sel.getRangeAt(0).getBoundingClientRect();
+          nearSelRect = br.width > 0 && t.clientX >= br.left - 34 && t.clientX <= br.right + 34 && t.clientY >= br.top - 34 && t.clientY <= br.bottom + 42;
+        } catch (_) {}
+        isSelectingOrDraggingSelection = nearViewportEdge || nearSelRect || !isDocxActive();
       } else {
         isSelectingOrDraggingSelection = false;
         // User touched to tap/place cursor or begin potential manual scroll
-        userManualScrollTop = editorWrap.scrollTop;
-        lastControlledScrollTop = editorWrap.scrollTop;
+        userManualScrollTop = scroller.scrollTop;
+        lastControlledScrollTop = scroller.scrollTop;
         // Lock unwanted automatic scroll jumps for 700ms on tap
         lockAutoScrollUntil = Date.now() + 700;
       }
     }, { capture: true, passive: true });
 
     document.addEventListener('touchmove', e => {
-      if (!isMobileView() || !e.touches || !e.touches[0]) return;
+      if (!isMobileView() || !e.touches || e.touches.length >= 2 || !e.touches[0] || window._dfPinchZooming) {
+        stopGentleSelectionEdgeScroll();
+        return;
+      }
+      const scroller = getActiveScrollContainer();
       const t = e.touches[0];
       const dy = t.clientY - touchStartY;
       const dx = t.clientX - touchStartX;
 
       const sel = window.getSelection();
-      const hasRange = sel && sel.rangeCount > 0 && !sel.isCollapsed && editor.contains(sel.anchorNode);
+      const hasRange = sel && sel.rangeCount > 0 && !sel.isCollapsed && isNodeInActiveScrollDoc(sel.anchorNode);
 
-      if (hasRange) {
+      if (hasRange && !isManualTouchScrolling && !isDocxActive()) {
         isSelectingOrDraggingSelection = true;
       }
 
@@ -7770,7 +7796,7 @@
       if (!isSelectingOrDraggingSelection && Math.abs(dy) > 8 && Math.abs(dy) > Math.abs(dx)) {
         isManualTouchScrolling = true;
         lockAutoScrollUntil = 0; // Immediately allow manual scrolling
-        userManualScrollTop = editorWrap.scrollTop;
+        userManualScrollTop = scroller.scrollTop;
       }
 
       // Issue 1: Handle text selection edge dragging (slow, gentle, accurate autoscroll)
@@ -7778,9 +7804,9 @@
         const topEdge = 70;
         const bottomEdge = window.innerHeight - 70;
         if (t.clientY < topEdge) {
-          startGentleSelectionEdgeScroll(-1);
+          startGentleSelectionEdgeScroll(-1, scroller);
         } else if (t.clientY > bottomEdge) {
-          startGentleSelectionEdgeScroll(1);
+          startGentleSelectionEdgeScroll(1, scroller);
         } else {
           stopGentleSelectionEdgeScroll();
         }
@@ -7791,6 +7817,7 @@
       if (!isMobileView()) return;
       stopGentleSelectionEdgeScroll();
 
+      const scroller = getActiveScrollContainer();
       const sel = window.getSelection();
       if (!sel || sel.rangeCount === 0 || sel.isCollapsed) {
         isSelectingOrDraggingSelection = false;
@@ -7800,8 +7827,8 @@
       setTimeout(() => {
         isManualTouchScrolling = false;
         if (!isSelectingOrDraggingSelection && Date.now() >= lockAutoScrollUntil) {
-          userManualScrollTop = editorWrap.scrollTop;
-          lastControlledScrollTop = editorWrap.scrollTop;
+          userManualScrollTop = scroller.scrollTop;
+          lastControlledScrollTop = scroller.scrollTop;
         }
       }, 150);
     };
@@ -7813,8 +7840,8 @@
     document.addEventListener('selectionchange', () => {
       if (!isMobileView()) return;
       const sel = window.getSelection();
-      if (sel && sel.rangeCount > 0 && !sel.isCollapsed && editor.contains(sel.anchorNode)) {
-        isSelectingOrDraggingSelection = true;
+      if (sel && sel.rangeCount > 0 && !sel.isCollapsed && isNodeInActiveScrollDoc(sel.anchorNode)) {
+        if (!isManualTouchScrolling) isSelectingOrDraggingSelection = true;
       } else {
         isSelectingOrDraggingSelection = false;
         stopGentleSelectionEdgeScroll();
@@ -7826,18 +7853,20 @@
     });
 
     // Gentle edge scroll loop during selection handle dragging (Issue 1)
-    function startGentleSelectionEdgeScroll(dir) {
+    function startGentleSelectionEdgeScroll(dir, scrollerEl) {
+      activeEdgeScroller = scrollerEl || getActiveScrollContainer();
       if (selectionEdgeScrollRaf) return;
       const step = () => {
-        if (!isSelectingOrDraggingSelection) {
+        if (!isSelectingOrDraggingSelection || window._dfPinchZooming) {
           stopGentleSelectionEdgeScroll();
           return;
         }
+        const targetScroller = activeEdgeScroller || getActiveScrollContainer();
         isApplyingControlledScroll = true;
         // Gentle, slow step of 3px per frame (smooth and accurate)
-        editorWrap.scrollTop += dir * 3;
-        lastControlledScrollTop = editorWrap.scrollTop;
-        userManualScrollTop = editorWrap.scrollTop;
+        targetScroller.scrollTop += dir * 3;
+        lastControlledScrollTop = targetScroller.scrollTop;
+        userManualScrollTop = targetScroller.scrollTop;
         isApplyingControlledScroll = false;
         selectionEdgeScrollRaf = requestAnimationFrame(step);
       };
@@ -7849,13 +7878,15 @@
         cancelAnimationFrame(selectionEdgeScrollRaf);
         selectionEdgeScrollRaf = null;
       }
+      activeEdgeScroller = null;
     }
 
     // Lock unwanted scroll during typing and keyboard editing actions (Issue 2)
     const lockScrollOnEdit = () => {
       if (!isMobileView()) return;
-      userManualScrollTop = editorWrap.scrollTop;
-      lastControlledScrollTop = editorWrap.scrollTop;
+      const scroller = getActiveScrollContainer();
+      userManualScrollTop = scroller.scrollTop;
+      lastControlledScrollTop = scroller.scrollTop;
       lockAutoScrollUntil = Date.now() + 700;
     };
 
@@ -7865,6 +7896,14 @@
     editor.addEventListener('keyup', lockScrollOnEdit, { capture: true });
     editor.addEventListener('focus', lockScrollOnEdit, { capture: true });
 
+    const docxWorkspace = document.getElementById('workspace');
+    if (docxWorkspace) {
+      docxWorkspace.addEventListener('beforeinput', lockScrollOnEdit, { capture: true });
+      docxWorkspace.addEventListener('input', lockScrollOnEdit, { capture: true });
+      docxWorkspace.addEventListener('keydown', lockScrollOnEdit, { capture: true });
+      docxWorkspace.addEventListener('keyup', lockScrollOnEdit, { capture: true });
+    }
+
     if (window.visualViewport) {
       window.visualViewport.addEventListener('resize', () => {
         if (!isMobileView()) return;
@@ -7872,52 +7911,60 @@
         // When keyboard opens, ensure bottom padding so user can manually scroll if needed
         const vv = window.visualViewport;
         const kbHeight = Math.max(0, window.innerHeight - vv.height);
+        const padTarget = getActiveScrollContainer();
         if (kbHeight > 80) {
-          editorWrap.style.setProperty('padding-bottom', `${kbHeight + 80}px`, 'important');
+          padTarget.style.setProperty('padding-bottom', `${kbHeight + 80}px`, 'important');
         } else {
           editorWrap.style.removeProperty('padding-bottom');
+          if (docxWorkspace) docxWorkspace.style.removeProperty('padding-bottom');
         }
       });
     }
 
     // Scroll Interceptor: Controls selection speed and suppresses unwanted auto-scroll
-    editorWrap.addEventListener('scroll', () => {
-      if (!isMobileView() || isApplyingControlledScroll) return;
+    const attachScrollInterceptor = (scroller) => {
+      if (!scroller || scroller._mobileScrollIntercepted) return;
+      scroller._mobileScrollIntercepted = true;
+      scroller.addEventListener('scroll', () => {
+        if (!isMobileView() || isApplyingControlledScroll || window._dfPinchZooming) return;
 
-      // Issue 1: Slow down fast automatic scrolling during text selection handle dragging
-      if (isSelectingOrDraggingSelection) {
-        const rawDelta = editorWrap.scrollTop - lastControlledScrollTop;
-        const MAX_SELECTION_STEP = 4; // strictly cap scroll speed to 4px per event tick
+        // Issue 1: Slow down fast automatic scrolling during text selection handle dragging
+        if (isSelectingOrDraggingSelection && !isDocxActive()) {
+          const rawDelta = scroller.scrollTop - lastControlledScrollTop;
+          const MAX_SELECTION_STEP = 4; // strictly cap scroll speed to 4px per event tick
 
-        if (Math.abs(rawDelta) > MAX_SELECTION_STEP) {
+          if (Math.abs(rawDelta) > MAX_SELECTION_STEP) {
+            isApplyingControlledScroll = true;
+            const dampedTop = lastControlledScrollTop + Math.sign(rawDelta) * MAX_SELECTION_STEP;
+            scroller.scrollTop = dampedTop;
+            lastControlledScrollTop = dampedTop;
+            userManualScrollTop = dampedTop;
+            isApplyingControlledScroll = false;
+            return;
+          }
+          lastControlledScrollTop = scroller.scrollTop;
+          userManualScrollTop = scroller.scrollTop;
+          return;
+        }
+
+        // Issue 2: Prevent unwanted automatic scrolling when user types, moves cursor, or places caret
+        if (Date.now() < lockAutoScrollUntil && !isManualTouchScrolling && !document.body.classList.contains('slide-deck-mode')) {
           isApplyingControlledScroll = true;
-          const dampedTop = lastControlledScrollTop + Math.sign(rawDelta) * MAX_SELECTION_STEP;
-          editorWrap.scrollTop = dampedTop;
-          lastControlledScrollTop = dampedTop;
-          userManualScrollTop = dampedTop;
+          scroller.scrollTop = userManualScrollTop;
+          lastControlledScrollTop = userManualScrollTop;
           isApplyingControlledScroll = false;
           return;
         }
-        lastControlledScrollTop = editorWrap.scrollTop;
-        userManualScrollTop = editorWrap.scrollTop;
-        return;
-      }
 
-      // Issue 2: Prevent unwanted automatic scrolling when user types, moves cursor, or places caret
-      if (Date.now() < lockAutoScrollUntil && !isManualTouchScrolling && !document.body.classList.contains('slide-deck-mode')) {
-        isApplyingControlledScroll = true;
-        editorWrap.scrollTop = userManualScrollTop;
-        lastControlledScrollTop = userManualScrollTop;
-        isApplyingControlledScroll = false;
-        return;
-      }
-
-      // When user manually scrolls, update their preferred scroll position
-      if (isManualTouchScrolling) {
-        userManualScrollTop = editorWrap.scrollTop;
-        lastControlledScrollTop = editorWrap.scrollTop;
-      }
-    }, { capture: true, passive: false });
+        // When user manually scrolls, update their preferred scroll position
+        if (isManualTouchScrolling) {
+          userManualScrollTop = scroller.scrollTop;
+          lastControlledScrollTop = scroller.scrollTop;
+        }
+      }, { capture: true, passive: false });
+    };
+    attachScrollInterceptor(editorWrap);
+    attachScrollInterceptor(docxWorkspace);
   }
 
   // Export module

@@ -1,0 +1,13 @@
+1. PDF Document Zoom: Add a zoom option for PDF documents, restore 100, and including pinch-to-zoom functionality for all document /read mode on mobile devices. Ensure that zooming affects only the document editor/viewer and does not zoom in or out of the entire application.
+
+2. File Deletion Synchronization: When a user deletes a file from the main home page, it should also be automatically removed from the respective internal section or folder wherever the file is present. Ensure that file deletion is synchronized throughout the application.
+
+3.In the mobile Word DOCX editor, selecting content on an individual page should select only the content on that page, which is the expected behavior. However, when the user taps Select All, it should select the entire document content across all pages, not just the content on the current page. Users should also be able to select content seamlessly while scrolling between pages. Fix this issue without affecting any existing text selection functionality or other features.
+and not change any other functionality of word
+
+**Important instruction for ai model **
+Do not merge or remove the functionality of any other documents if they are working properly
+Do not change any other keyboard functionality for any document unless I specifically ask you  to do so.
+Do not break the functionality of Ctrl+A (Select All), Ctrl+V (Paste) in any document, especially Excel
+Do not upload or restore any files from Git. Use Git repositories only as references, without modifying or transferring any files. 
+Do not verify on chrome after all fixes.

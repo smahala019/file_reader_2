@@ -555,6 +555,7 @@
       window.DocFlow?.updateDocLockUI?.(tab);
       this.render();
       this.save();
+      window.DocFlow?.Recent?.renderDropdown?.($('#recentTabsSearchInput')?.value || '');
     },
 
     switchTo(id) {
@@ -566,6 +567,7 @@
       this.activateTab(tab);
       this.render();
       this.save();
+      window.DocFlow?.Recent?.renderDropdown?.($('#recentTabsSearchInput')?.value || '');
     },
 
     close(id, force = false) {
@@ -663,6 +665,7 @@
 
       this.render();
       this.save();
+      window.DocFlow?.Recent?.renderDropdown?.($('#recentTabsSearchInput')?.value || '');
       showToast(`Closed "${tab.name}"`, 'info');
     },
 
@@ -701,6 +704,7 @@
       }
       this.render();
       this.save();
+      window.DocFlow?.Recent?.renderDropdown?.($('#recentTabsSearchInput')?.value || '');
     },
 
     rename(id) {
