@@ -477,15 +477,24 @@
     if (document.body.classList.contains('docx-mode') && window.DocEditor && window.DocEditor.getActiveFlow) {
       const activeFlow = window.DocEditor.getActiveFlow();
       if (activeFlow) {
-        restoreSelection();
+        saveSnapshot();
         const sel = window.getSelection();
-        let range;
+        let range = null;
         if (sel && sel.rangeCount > 0) {
-          range = sel.getRangeAt(0);
-          const rAnc = range.commonAncestorContainer.nodeType === 3 ? range.commonAncestorContainer.parentElement : range.commonAncestorContainer;
-          const inEditableDocFlow = !!(rAnc && rAnc.closest && rAnc.closest('#workspace .doc-flow, #workspace .hf-area'));
-          if (!inEditableDocFlow) {
-            range = null;
+          const r0 = sel.getRangeAt(0);
+          const rAnc = r0.commonAncestorContainer.nodeType === 3 ? r0.commonAncestorContainer.parentElement : r0.commonAncestorContainer;
+          if (rAnc && rAnc.closest && rAnc.closest('#workspace .doc-flow, #workspace .hf-area')) {
+            range = r0;
+          }
+        }
+        if (!range) {
+          restoreSelection();
+          if (sel && sel.rangeCount > 0) {
+            const r0 = sel.getRangeAt(0);
+            const rAnc = r0.commonAncestorContainer.nodeType === 3 ? r0.commonAncestorContainer.parentElement : r0.commonAncestorContainer;
+            if (rAnc && rAnc.closest && rAnc.closest('#workspace .doc-flow, #workspace .hf-area')) {
+              range = r0;
+            }
           }
         }
         if (!range) {
@@ -537,8 +546,16 @@
           }
           savedSelection = range.cloneRange();
         } catch (_) { }
-        if (window.DocEditor.repaginate) window.DocEditor.repaginate();
+        if (window.DocEditor.paginateNow) window.DocEditor.paginateNow();
+        else if (window.DocEditor.repaginate) window.DocEditor.repaginate();
+        try {
+          const curS = window.getSelection();
+          if (curS && curS.rangeCount > 0 && isNodeInActiveDoc(curS.getRangeAt(0).commonAncestorContainer)) {
+            savedSelection = curS.getRangeAt(0).cloneRange();
+          }
+        } catch (_) { }
         notifyChange();
+        saveSnapshot(true);
         return;
       }
     }
@@ -570,6 +587,7 @@
       }
     }
 
+    saveSnapshot();
     range.deleteContents();
     range.insertNode(node);
 
@@ -586,6 +604,7 @@
     } catch (e) { }
 
     notifyChange();
+    saveSnapshot(true);
   }
 
   function insertHtmlAtCursor(html) {
@@ -755,8 +774,9 @@
           selPB.addRange(rStart);
           savedSelection = rStart.cloneRange();
         }
-        window.DocEditor?.repaginate?.(true);
+        window.DocEditor?.paginateNow?.() || window.DocEditor?.repaginate?.(true);
         notifyChange();
+        saveSnapshot(true);
         return nextP;
       }
     }
@@ -776,10 +796,18 @@
       notifyChange();
       return lastNode;
     }
-    if (document.body.classList.contains('docx-mode') && window.DocEditor?.repaginate) {
-      window.DocEditor.repaginate();
+    if (document.body.classList.contains('docx-mode') && (window.DocEditor?.paginateNow || window.DocEditor?.repaginate)) {
+      if (window.DocEditor.paginateNow) window.DocEditor.paginateNow();
+      else window.DocEditor.repaginate();
+      try {
+        const curS = window.getSelection();
+        if (curS && curS.rangeCount > 0 && isNodeInActiveDoc(curS.getRangeAt(0).commonAncestorContainer)) {
+          savedSelection = curS.getRangeAt(0).cloneRange();
+        }
+      } catch (_) { }
     }
     notifyChange();
+    saveSnapshot(true);
     return null;
   }
 
@@ -1946,14 +1974,27 @@
         while (el.firstChild) el.parentNode.insertBefore(el.firstChild, el);
         el.remove();
       } else {
-        const p = document.createElement('p');
-        if (el.getAttribute('style')) p.setAttribute('style', el.getAttribute('style'));
-        while (el.firstChild) p.appendChild(el.firstChild);
-        if (!p.textContent.trim() && !p.querySelector('img, svg, br')) {
-          el.remove();
+        const st = el.style;
+        const rawTxtEmpty = !(el.textContent || '').replace(/[\u200B\u00A0\s]/g, '') && !el.querySelector('img, svg, table, canvas');
+        const hasDivLineTop = st && ((st.borderTopStyle && st.borderTopStyle !== 'none' && parseFloat(st.borderTopWidth) > 0) || (st.borderBottomStyle && st.borderBottomStyle !== 'none' && parseFloat(st.borderBottomWidth) > 0));
+        const hasThinBarBg = st && parseFloat(st.height) > 0 && parseFloat(st.height) <= 8 && st.backgroundColor && !/^transparent$/i.test(st.backgroundColor);
+        if (rawTxtEmpty && (hasDivLineTop || hasThinBarBg)) {
+          const hr = document.createElement('hr');
+          const bCss = hasDivLineTop
+            ? (st.borderBottomStyle && st.borderBottomStyle !== 'none' ? st.borderBottom : st.borderTop)
+            : `${Math.max(1, Math.round(parseFloat(st.height) || 2))}px solid ${st.backgroundColor}`;
+          hr.setAttribute('style', `border:none;border-top:${bCss || '2px solid #cbd5e1'};margin:8px 0;width:100%;`);
+          el.replaceWith(hr);
         } else {
-          if (!p.textContent.trim() && !p.querySelector('img, svg')) p.innerHTML = '<br>';
-          el.replaceWith(p);
+          const p = document.createElement('p');
+          if (el.getAttribute('style')) p.setAttribute('style', el.getAttribute('style'));
+          while (el.firstChild) p.appendChild(el.firstChild);
+          if (!p.textContent.trim() && !p.querySelector('img, svg, br')) {
+            el.remove();
+          } else {
+            if (!p.textContent.trim() && !p.querySelector('img, svg')) p.innerHTML = '<br>';
+            el.replaceWith(p);
+          }
         }
       }
     }
@@ -2237,7 +2278,37 @@
     } catch (e) { }
   }
 
+  let _snapshotNormDiv = null;
+  function cleanSnapshotHtml(rawHtml) {
+    if (!rawHtml || typeof rawHtml !== 'string') return '';
+    const cleaned = rawHtml.replace(/\s*\bclass="([^"]*)"/gi, (_, cls) => {
+      const nextCls = cls
+        .replace(/\b(df-selected-img|df-selected-image|df-selected-shape|df-selected-line)\b/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      return nextCls ? ` class="${nextCls}"` : '';
+    });
+    if (/<p\b[^>]*>[\s\S]*?<div\b/i.test(cleaned)) {
+      if (!_snapshotNormDiv) _snapshotNormDiv = document.createElement('div');
+      _snapshotNormDiv.innerHTML = cleaned;
+      return _snapshotNormDiv.innerHTML;
+    }
+    return cleaned;
+  }
+
   function getCurrentDocState() {
+    if (document.body.classList.contains('docx-mode') && window.DocEditor?.getContentHtml) {
+      return {
+        html: cleanSnapshotHtml(window.DocEditor.getContentHtml()),
+        isDocx: true,
+        isExcel: false,
+        isPpt: false,
+        activeCellCoord: null,
+        slideIdx: 0,
+        docxCaret: window.DocEditor.captureCaretState ? window.DocEditor.captureCaretState() : null,
+        caretOffset: 0
+      };
+    }
     if (!editor) return null;
     const isExcel = !!editor.querySelector('.excel-grid-table');
     const isPpt = !!(window.DocFlow?.isPptxDocument?.());
@@ -2255,7 +2326,8 @@
     }
 
     return {
-      html: editor.innerHTML,
+      html: cleanSnapshotHtml(editor.innerHTML),
+      isDocx: false,
       isExcel,
       isPpt,
       activeCellCoord,
@@ -2265,13 +2337,15 @@
   }
 
   function saveSnapshot(force = false) {
-    if (!editor || isUndoRedoing) return;
+    const isDocx = document.body.classList.contains('docx-mode');
+    if ((!editor && !isDocx) || isUndoRedoing) return;
+    clearTimeout(snapshotTimer);
     const currentState = getCurrentDocState();
     if (!currentState) return;
 
     const lastState = undoStack[undoStack.length - 1];
-    // Don't push duplicate state unless forced
-    if (!force && lastState && lastState.html.length === currentState.html.length && lastState.html === currentState.html && lastState.slideIdx === currentState.slideIdx && lastState.activeCellCoord === currentState.activeCellCoord) {
+    // Never push consecutive identical document snapshots onto the Undo stack
+    if (lastState && Boolean(lastState.isDocx) === Boolean(currentState.isDocx) && lastState.html.length === currentState.html.length && lastState.html === currentState.html && lastState.slideIdx === currentState.slideIdx && lastState.activeCellCoord === currentState.activeCellCoord) {
       return;
     }
 
@@ -2292,6 +2366,7 @@
 
   function undo() {
     if (document.body.classList.contains('reading-mode')) return false;
+    clearTimeout(snapshotTimer);
     // If in PDF view mode, handle PDF undo
     if (window.DocFlow?.currentMode === 'view' && window.DocFlow?.PDF?.undoPdf) {
       return window.DocFlow.PDF.undoPdf();
@@ -2302,7 +2377,7 @@
     const currentState = getCurrentDocState();
     if (currentState && undoStack.length > 0) {
       const top = undoStack[undoStack.length - 1];
-      if (top.html !== currentState.html || top.slideIdx !== currentState.slideIdx) {
+      if (top.html !== currentState.html || top.slideIdx !== currentState.slideIdx || Boolean(top.isDocx) !== Boolean(currentState.isDocx)) {
         undoStack.push(currentState);
       }
     }
@@ -2314,39 +2389,47 @@
       redoStack.push(current);
 
       const targetState = undoStack[undoStack.length - 1];
-      if (targetState && editor) {
-        editor.innerHTML = targetState.html;
-        notifyChange();
-        if (targetState.isExcel || editor.querySelector('.excel-grid-table')) {
-          if (window.DocFlow?.setupExcelInteractions) {
-            window.DocFlow.setupExcelInteractions();
+      if (targetState) {
+        if ((targetState.isDocx || document.body.classList.contains('docx-mode')) && window.DocEditor?.restoreDocHtmlState) {
+          window.DocEditor.restoreDocHtmlState(targetState.html, targetState.docxCaret || null);
+          const syncedHtml = window.DocEditor.getContentHtml ? cleanSnapshotHtml(window.DocEditor.getContentHtml()) : '';
+          if (syncedHtml) targetState.html = syncedHtml;
+          notifyChange();
+        } else if (editor) {
+          editor.innerHTML = targetState.html;
+          notifyChange();
+          if (targetState.isExcel || editor.querySelector('.excel-grid-table')) {
+            if (window.DocFlow?.setupExcelInteractions) {
+              window.DocFlow.setupExcelInteractions();
+            }
+            const table = editor.querySelector('.excel-grid-table');
+            const targetCoord = targetState.activeCellCoord;
+            const targetCell = targetCoord ? table?.querySelector(`td[data-coord="${targetCoord}"]`) : (table?.querySelector('tbody td') || null);
+            if (targetCell) {
+              window._activeExcelCell = targetCell;
+              targetCell.focus();
+              table.querySelectorAll('td.excel-cell-focus').forEach(c => c.classList.remove('excel-cell-focus'));
+              targetCell.classList.add('excel-cell-focus');
+              const formulaInput = editor.querySelector('.excel-formula-input');
+              const coordBox = editor.querySelector('.excel-coord-box');
+              if (formulaInput) formulaInput.value = targetCell.textContent || '';
+              if (coordBox) coordBox.value = targetCell.dataset.coord || targetCoord || 'A1';
+            }
+          } else if (targetState.isPpt || (window.DocFlow?.isPptxDocument?.())) {
+            if (window.DocFlow.selectPptSlide) window.DocFlow.selectPptSlide(targetState.slideIdx);
+            else if (window.DocFlow.updatePptSidebar) window.DocFlow.updatePptSidebar();
+            const activeSlide = editor.querySelector(`.ppt-slide[data-slide-index="${targetState.slideIdx}"]`) || editor.querySelector('.ppt-slide');
+            if (activeSlide) {
+              const firstEditable = activeSlide.querySelector('[contenteditable="true"]') || activeSlide;
+              firstEditable.focus();
+            }
+          } else {
+            editor.focus();
+            if (typeof targetState.caretOffset === 'number') {
+              setCaretOffsetWithin(editor, targetState.caretOffset);
+            }
           }
-          const table = editor.querySelector('.excel-grid-table');
-          const targetCoord = targetState.activeCellCoord;
-          const targetCell = targetCoord ? table?.querySelector(`td[data-coord="${targetCoord}"]`) : (table?.querySelector('tbody td') || null);
-          if (targetCell) {
-            window._activeExcelCell = targetCell;
-            targetCell.focus();
-            table.querySelectorAll('td.excel-cell-focus').forEach(c => c.classList.remove('excel-cell-focus'));
-            targetCell.classList.add('excel-cell-focus');
-            const formulaInput = editor.querySelector('.excel-formula-input');
-            const coordBox = editor.querySelector('.excel-coord-box');
-            if (formulaInput) formulaInput.value = targetCell.textContent || '';
-            if (coordBox) coordBox.value = targetCell.dataset.coord || targetCoord || 'A1';
-          }
-        } else if (targetState.isPpt || (window.DocFlow?.isPptxDocument?.())) {
-          if (window.DocFlow.selectPptSlide) window.DocFlow.selectPptSlide(targetState.slideIdx);
-          else if (window.DocFlow.updatePptSidebar) window.DocFlow.updatePptSidebar();
-          const activeSlide = editor.querySelector(`.ppt-slide[data-slide-index="${targetState.slideIdx}"]`) || editor.querySelector('.ppt-slide');
-          if (activeSlide) {
-            const firstEditable = activeSlide.querySelector('[contenteditable="true"]') || activeSlide;
-            firstEditable.focus();
-          }
-        } else {
-          editor.focus();
-          if (typeof targetState.caretOffset === 'number') {
-            setCaretOffsetWithin(editor, targetState.caretOffset);
-          }
+          window.DocFlow?.ImageManager?.refreshElementListeners?.();
         }
       }
       isUndoRedoing = false;
@@ -2362,6 +2445,7 @@
 
   function redo() {
     if (document.body.classList.contains('reading-mode')) return false;
+    clearTimeout(snapshotTimer);
     // If in PDF view mode, handle PDF redo
     if (window.DocFlow?.currentMode === 'view' && window.DocFlow?.PDF?.redoPdf) {
       return window.DocFlow.PDF.redoPdf();
@@ -2373,39 +2457,47 @@
       const state = redoStack.pop();
       undoStack.push(state);
 
-      if (state && editor) {
-        editor.innerHTML = state.html;
-        notifyChange();
-        if (state.isExcel || editor.querySelector('.excel-grid-table')) {
-          if (window.DocFlow?.setupExcelInteractions) {
-            window.DocFlow.setupExcelInteractions();
+      if (state) {
+        if ((state.isDocx || document.body.classList.contains('docx-mode')) && window.DocEditor?.restoreDocHtmlState) {
+          window.DocEditor.restoreDocHtmlState(state.html, state.docxCaret || null);
+          const syncedHtml = window.DocEditor.getContentHtml ? cleanSnapshotHtml(window.DocEditor.getContentHtml()) : '';
+          if (syncedHtml) state.html = syncedHtml;
+          notifyChange();
+        } else if (editor) {
+          editor.innerHTML = state.html;
+          notifyChange();
+          if (state.isExcel || editor.querySelector('.excel-grid-table')) {
+            if (window.DocFlow?.setupExcelInteractions) {
+              window.DocFlow.setupExcelInteractions();
+            }
+            const table = editor.querySelector('.excel-grid-table');
+            const targetCoord = state.activeCellCoord;
+            const targetCell = targetCoord ? table?.querySelector(`td[data-coord="${targetCoord}"]`) : (table?.querySelector('tbody td') || null);
+            if (targetCell) {
+              window._activeExcelCell = targetCell;
+              targetCell.focus();
+              table.querySelectorAll('td.excel-cell-focus').forEach(c => c.classList.remove('excel-cell-focus'));
+              targetCell.classList.add('excel-cell-focus');
+              const formulaInput = editor.querySelector('.excel-formula-input');
+              const coordBox = editor.querySelector('.excel-coord-box');
+              if (formulaInput) formulaInput.value = targetCell.textContent || '';
+              if (coordBox) coordBox.value = targetCell.dataset.coord || targetCoord || 'A1';
+            }
+          } else if (state.isPpt || (window.DocFlow?.isPptxDocument?.())) {
+            if (window.DocFlow.selectPptSlide) window.DocFlow.selectPptSlide(state.slideIdx);
+            else if (window.DocFlow.updatePptSidebar) window.DocFlow.updatePptSidebar();
+            const activeSlide = editor.querySelector(`.ppt-slide[data-slide-index="${state.slideIdx}"]`) || editor.querySelector('.ppt-slide');
+            if (activeSlide) {
+              const firstEditable = activeSlide.querySelector('[contenteditable="true"]') || activeSlide;
+              firstEditable.focus();
+            }
+          } else {
+            editor.focus();
+            if (typeof state.caretOffset === 'number') {
+              setCaretOffsetWithin(editor, state.caretOffset);
+            }
           }
-          const table = editor.querySelector('.excel-grid-table');
-          const targetCoord = state.activeCellCoord;
-          const targetCell = targetCoord ? table?.querySelector(`td[data-coord="${targetCoord}"]`) : (table?.querySelector('tbody td') || null);
-          if (targetCell) {
-            window._activeExcelCell = targetCell;
-            targetCell.focus();
-            table.querySelectorAll('td.excel-cell-focus').forEach(c => c.classList.remove('excel-cell-focus'));
-            targetCell.classList.add('excel-cell-focus');
-            const formulaInput = editor.querySelector('.excel-formula-input');
-            const coordBox = editor.querySelector('.excel-coord-box');
-            if (formulaInput) formulaInput.value = targetCell.textContent || '';
-            if (coordBox) coordBox.value = targetCell.dataset.coord || targetCoord || 'A1';
-          }
-        } else if (state.isPpt || (window.DocFlow?.isPptxDocument?.())) {
-          if (window.DocFlow.selectPptSlide) window.DocFlow.selectPptSlide(state.slideIdx);
-          else if (window.DocFlow.updatePptSidebar) window.DocFlow.updatePptSidebar();
-          const activeSlide = editor.querySelector(`.ppt-slide[data-slide-index="${state.slideIdx}"]`) || editor.querySelector('.ppt-slide');
-          if (activeSlide) {
-            const firstEditable = activeSlide.querySelector('[contenteditable="true"]') || activeSlide;
-            firstEditable.focus();
-          }
-        } else {
-          editor.focus();
-          if (typeof state.caretOffset === 'number') {
-            setCaretOffsetWithin(editor, state.caretOffset);
-          }
+          window.DocFlow?.ImageManager?.refreshElementListeners?.();
         }
       }
       isUndoRedoing = false;
@@ -2439,11 +2531,14 @@
   }
 
   function resetHistoryForTab(content = '', slideIdx = 0) {
+    clearTimeout(snapshotTimer);
     setActiveTypingTextColor(null);
     undoStack.length = 0;
     redoStack.length = 0;
+    const isDocx = document.body.classList.contains('docx-mode');
     undoStack.push({
-      html: content || (editor ? editor.innerHTML : ''),
+      html: cleanSnapshotHtml(isDocx ? (window.DocEditor?.getContentHtml?.() || content || '<p><br></p>') : (content || (editor ? editor.innerHTML : ''))),
+      isDocx,
       slideIdx: slideIdx || 0
     });
     updateUndoRedoUI();
@@ -2563,20 +2658,10 @@
       return false;
     }
     if (cmd === 'undo') {
-      if (document.body.classList.contains('docx-mode') && window.DocEditor && window.DocEditor.undo) {
-        window.DocEditor.undo();
-        updateToolbarState();
-        return true;
-      }
       undo();
       updateToolbarState();
       return true;
     } else if (cmd === 'redo') {
-      if (document.body.classList.contains('docx-mode') && window.DocEditor && window.DocEditor.redo) {
-        window.DocEditor.redo();
-        updateToolbarState();
-        return true;
-      }
       redo();
       updateToolbarState();
       return true;
@@ -7178,6 +7263,9 @@
     // explicitly blurs any active editable element so virtual keyboard never opens automatically (Issue 1)
     const onMobileMenuTouch = (e) => {
       if (!isMobileView()) return;
+      if (e.target.closest('.dropdown-menu, .save-dropdown-menu, .tab-menu-dropdown, #ribbonFilePrintBtn, #ribbonPrintBtn, #printBtn, #pdfPrintBtn, #readModePrintBtn')) {
+        return;
+      }
       const menuOrRibbonCtrl = e.target.closest(
         '.ribbon-menu-bar, .ribbon-container, .topbar, .fmt-btn, .ribbon-tab-btn, .ribbon-tool-btn, .tab-menu-item, .popover, .dropdown-menu, .spacing-popover, .spacing-opt-item, #layoutHeaderFooterDropdownWrap, #layoutHeaderFooterPopover, .df-hf-delete-btn, .doc-header-area, .doc-footer-area, .df-page-header, .df-page-footer, #headerFooterModal'
       );
@@ -7281,9 +7369,7 @@
         }
 
         e.preventDefault();
-        if (isDocxActive()) {
-          window.DocEditor?.pushUndo?.();
-        } else if (!typingBatchChars) {
+        if (!typingBatchChars) {
           saveSnapshot();
         }
 
@@ -7322,9 +7408,8 @@
         updateToolbarState();
         if (isDocxActive()) {
           window.DocEditor?.repaginate?.();
-        } else {
-          debouncedSnapshot(300);
         }
+        debouncedSnapshot(300);
       }, true);
     }
 

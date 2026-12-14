@@ -725,8 +725,31 @@
             obj.textIndentPt = -Number((parseFloat(hanging) / 20).toFixed(2));
           }
         }
-        if (childByLocal(pPrEl, 'pageBreakBefore')) {
-          obj.pageBreakBefore = true;
+        const pb = childByLocal(pPrEl, 'pageBreakBefore');
+        if (pb) {
+          const pbv = attrLocal(pb, 'val');
+          obj.pageBreakBefore = !(pbv === '0' || pbv === 'false' || pbv === 'off');
+        }
+        const pBdr = childByLocal(pPrEl, 'pBdr');
+        if (pBdr) {
+          const bdrMap = {};
+          const mapBdrSide = (sideName) => {
+            const sEl = childByLocal(pBdr, sideName);
+            if (!sEl) return null;
+            const val = (attrLocal(sEl, 'val') || 'single').toLowerCase();
+            if (val === 'none' || val === 'nil') return null;
+            const szEighths = parseFloat(attrLocal(sEl, 'sz') || '6');
+            const ptW = Math.max(0.75, Math.min(12, (isNaN(szEighths) ? 6 : szEighths) / 8));
+            const cssKind = val === 'double' ? 'double' : (val.includes('dot') ? 'dotted' : (val.includes('dash') ? 'dashed' : 'solid'));
+            const colRaw = attrLocal(sEl, 'color');
+            const cssColor = (colRaw && colRaw !== 'auto') ? ('#' + colRaw.replace(/^#/, '')) : '#475569';
+            return `${Number(ptW.toFixed(2))}pt ${cssKind} ${cssColor}`;
+          };
+          ['top', 'bottom', 'left', 'right'].forEach(side => {
+            const v = mapBdrSide(side);
+            if (v) bdrMap[side] = v;
+          });
+          if (Object.keys(bdrMap).length) obj.pBdr = bdrMap;
         }
         const shd = childByLocal(pPrEl, 'shd');
         if (shd) {
@@ -951,6 +974,12 @@
         if (!pPrObj.numId && pPrObj.indLeftPt) styles.push(`margin-left: ${pPrObj.indLeftPt}pt;`);
         if (pPrObj.indRightPt) styles.push(`margin-right: ${pPrObj.indRightPt}pt;`);
         if (!pPrObj.numId && pPrObj.textIndentPt) styles.push(`text-indent: ${pPrObj.textIndentPt}pt;`);
+        if (pPrObj.pBdr) {
+          if (pPrObj.pBdr.top) styles.push(`border-top: ${pPrObj.pBdr.top};`);
+          if (pPrObj.pBdr.bottom) styles.push(`border-bottom: ${pPrObj.pBdr.bottom}; padding-bottom: 2pt;`);
+          if (pPrObj.pBdr.left) styles.push(`border-left: ${pPrObj.pBdr.left}; padding-left: 4pt;`);
+          if (pPrObj.pBdr.right) styles.push(`border-right: ${pPrObj.pBdr.right}; padding-right: 4pt;`);
+        }
         if (pPrObj.pBg) styles.push(`background-color: ${pPrObj.pBg};`);
         return styles.join(' ');
       };
@@ -1058,8 +1087,16 @@
               const srgb = firstByLocal(childByLocal(wsp, 'spPr'), 'srgbClr')?.getAttribute('val');
               const lnEl = childByLocal(childByLocal(wsp, 'spPr'), 'ln');
               const lnClr = firstByLocal(lnEl, 'srgbClr')?.getAttribute('val');
+              const lnWAttr = lnEl ? parseInt(lnEl.getAttribute('w'), 10) : NaN;
+              const lnPt = (!isNaN(lnWAttr) && lnWAttr > 0) ? Math.max(0.75, Math.min(12, Number((lnWAttr / 12700).toFixed(2)))) : 1.5;
               const fillColor = srgb ? '#' + srgb : '#e85d04';
-              const strokeColor = lnClr ? '#' + lnClr : '#d45500';
+              const strokeColor = lnClr ? '#' + lnClr : (srgb ? '#' + srgb : '#64748b');
+              if (prst === 'line' || /connector/i.test(prst) || (wPx && wPx >= 40 && (isNaN(cy) || cy <= 76200))) {
+                const maxBodyPx = Math.max(240, Math.round((pageWmm * 3.7795) - (marginsPx?.left || 96) - (marginsPx?.right || 96)));
+                const wRule = wPx ? (wPx >= maxBodyPx * 0.85 ? '100%' : `${wPx}px`) : '100%';
+                out += `<hr style="border:none;border-top:${lnPt}pt solid ${strokeColor};margin:4pt 0;width:${wRule};max-width:100%;">`;
+                return;
+              }
               const shapeType = prst === 'ellipse' ? 'circle' : (prst === 'roundRect' ? 'rounded-rect' : (prst === 'triangle' ? 'triangle' : (prst.includes('star') ? 'star' : 'rectangle')));
               const sw = wPx || 120;
               const sh = hPx || 80;
@@ -1093,6 +1130,24 @@
                 const hMatch = vStyle.match(/height\s*:\s*([\d.]+)(pt|px|in|cm|mm)/i);
                 const sizeCss = `${wMatch ? `width:${wMatch[1]}${wMatch[2]};` : ''}${hMatch ? `height:${hMatch[1]}${hMatch[2]};` : 'height:auto;'}max-width:100%;display:inline-block;margin:0;`;
                 out += `<img src="${imgUrl}" alt="Embedded image" style="${sizeCss}" draggable="true" data-wrap="inline">`;
+              }
+            } else {
+              const vRect = firstByLocal(sub, 'rect');
+              const vLine = firstByLocal(sub, 'line');
+              if (vRect && (vRect.getAttribute('o:hr') === 't' || vRect.getAttribute('hr') === 't' || /height\s*:\s*[0-6](?:\.\d+)?(pt|px)/i.test(vRect.getAttribute('style') || ''))) {
+                const hrColor = vRect.getAttribute('fillcolor') || vRect.getAttribute('strokecolor') || '#94a3b8';
+                const vSt = vRect.getAttribute('style') || '';
+                const hMatch = vSt.match(/height\s*:\s*([\d.]+)(pt|px)/i);
+                const hVal = hMatch ? `${hMatch[1]}${hMatch[2]}` : '1.5pt';
+                const hrPct = vRect.getAttribute('o:hrpct') || vRect.getAttribute('hrpct');
+                const wCss = hrPct ? `${Math.max(5, Math.min(100, Math.round(parseFloat(hrPct) / 10)))}%` : '100%';
+                out += `<hr style="border:none;border-top:${hVal} solid ${escHtml(hrColor)};margin:4pt 0;width:${wCss};max-width:100%;">`;
+              } else if (vLine) {
+                const lCol = vLine.getAttribute('strokecolor') || '#475569';
+                const lWeight = vLine.getAttribute('strokeweight') || '1pt';
+                const dashStyle = firstByLocal(vLine, 'stroke')?.getAttribute('dashstyle');
+                const bStyle = dashStyle === 'dot' ? 'dotted' : (dashStyle && dashStyle !== 'solid' ? 'dashed' : 'solid');
+                out += `<hr style="border:none;border-top:${escHtml(lWeight)} ${bStyle} ${escHtml(lCol)};margin:4pt 0;width:100%;">`;
               }
             }
           }
@@ -1156,7 +1211,7 @@
 
         const css = pPrToCss(mergedPPr, isTableCell);
         let preHtml = '';
-        if (mergedPPr.pageBreakBefore) {
+        if (mergedPPr.pageBreakBefore && !isTableCell) {
           preHtml += '<div class="doc-page-break" contenteditable="false"><div class="doc-page-break-line">Page Break</div></div>';
         }
 
@@ -1168,31 +1223,42 @@
 
         if (inner.includes('<!--DF_PAGE_BREAK-->')) {
           const segs = inner.split('<!--DF_PAGE_BREAK-->');
-          const partsHtml = segs.map((seg, sIdx) => {
-            const isSegEmpty = !seg.trim();
-            const cleaned = isSegEmpty ? '<br>' : seg;
-            const segCss = isSegEmpty ? appendCss(css, emptySpacerExtraCss.trim()) : css;
-            const pHtml = mergedPPr.numId
-              ? `<li style="${segCss}">${cleaned}</li>`
-              : `<${tag}${segCss ? ` style="${segCss}"` : ''}>${cleaned}</${tag}>`;
-            return sIdx > 0
-              ? '<div class="doc-page-break" contenteditable="false"><div class="doc-page-break-line">Page Break</div></div>' + pHtml
-              : pHtml;
-          }).join('');
-          return { html: preHtml + partsHtml, numId: mergedPPr.numId || null, ilvl: mergedPPr.ilvl || 0 };
+          const partsHtml = [];
+          segs.forEach((seg, sIdx) => {
+            if (sIdx > 0 && !isTableCell) {
+              partsHtml.push('<div class="doc-page-break" contenteditable="false"><div class="doc-page-break-line">Page Break</div></div>');
+            }
+            if (seg.trim()) {
+              partsHtml.push(mergedPPr.numId
+                ? `<li style="${css}">${seg}</li>`
+                : `<${tag}${css ? ` style="${css}"` : ''}>${seg}</${tag}>`);
+            }
+          });
+          if (!partsHtml.length) {
+            const segCss = appendCss(css, emptySpacerExtraCss.trim());
+            partsHtml.push(`<${tag}${segCss ? ` style="${segCss}"` : ''}><br></${tag}>`);
+          }
+          return { html: partsHtml.join(''), preHtml, numId: mergedPPr.numId || null, ilvl: mergedPPr.ilvl || 0 };
         }
 
         const isParaEmpty = !inner.trim();
+        if (isParaEmpty && mergedPPr.pBdr && (mergedPPr.pBdr.bottom || mergedPPr.pBdr.top) && !mergedPPr.numId) {
+          const bSpec = mergedPPr.pBdr.bottom || mergedPPr.pBdr.top;
+          const bTopPt = mergedPPr.beforePt !== undefined ? mergedPPr.beforePt : 3;
+          const bBotPt = mergedPPr.afterPt !== undefined ? mergedPPr.afterPt : 3;
+          return { html: `<hr style="border:none;border-top:${bSpec};margin:${bTopPt}pt 0 ${bBotPt}pt 0;width:100%;">`, preHtml, numId: null, ilvl: 0 };
+        }
         if (isParaEmpty) inner = '<br>';
         const finalParaCss = isParaEmpty ? appendCss(css, emptySpacerExtraCss.trim()) : css;
         if (mergedPPr.numId) {
           return { html: `<li style="${finalParaCss}">${inner}</li>`, preHtml, numId: mergedPPr.numId, ilvl: mergedPPr.ilvl || 0 };
         }
-        return { html: preHtml + `<${tag}${finalParaCss ? ` style="${finalParaCss}"` : ''}>${inner}</${tag}>`, numId: null, ilvl: 0 };
+        return { html: `<${tag}${finalParaCss ? ` style="${finalParaCss}"` : ''}>${inner}</${tag}>`, preHtml, numId: null, ilvl: 0 };
       };
 
       const renderBlockList = (nodesList, activeRelsMap, floatingOut = null) => {
         let htmlOut = '';
+        let hasEmittedContent = false;
         let activeList = null; // { numId, tag }
         const closeActiveList = () => {
           if (activeList) {
@@ -1201,18 +1267,16 @@
           }
         };
 
-        nodesList.forEach(node => {
+        nodesList.forEach((node) => {
           if (!node || node.nodeType !== 1) return;
           const localName = localOf(node);
 
           if (localName === 'p') {
-            const pPrEl = childByLocal(node, 'pPr');
-            const pSectPr = pPrEl ? childByLocal(pPrEl, 'sectPr') : null;
             const res = renderParagraphNode(node, activeRelsMap, false, floatingOut);
             if (res.numId) {
               const lvlInfo = numberingMap[res.numId]?.[String(res.ilvl)] || numberingMap[res.numId]?.['0'] || null;
               const listTag = (lvlInfo && lvlInfo.numFmt === 'bullet') ? 'ul' : 'ol';
-              if (res.preHtml) {
+              if (res.preHtml && hasEmittedContent) {
                 closeActiveList();
                 htmlOut += res.preHtml;
               }
@@ -1223,15 +1287,17 @@
                 activeList = { numId: res.numId, tag: listTag };
               }
               htmlOut += res.html;
+              hasEmittedContent = true;
             } else {
               closeActiveList();
+              if (res.preHtml && hasEmittedContent) {
+                htmlOut += res.preHtml;
+              }
               htmlOut += res.html;
-            }
-            if (pSectPr && attrLocal(childByLocal(pSectPr, 'type'), 'val') !== 'continuous') {
-              closeActiveList();
-              htmlOut += '<div class="doc-page-break" contenteditable="false"><div class="doc-page-break-line">Page Break</div></div>';
+              hasEmittedContent = true;
             }
           } else if (localName === 'tbl') {
+            hasEmittedContent = true;
             closeActiveList();
             const tblPr = childByLocal(node, 'tblPr');
             const tblWEl = tblPr ? childByLocal(tblPr, 'tblW') : null;
@@ -2649,6 +2715,16 @@ ${bodyInner}
             return '<w:p><w:r><w:br w:type="page"/></w:r></w:p>';
           }
 
+          if (tag === 'hr' || el.classList?.contains('doc-custom-line')) {
+            const bTop = el.style?.borderTop || el.style?.borderBottom || '';
+            const bCol = toHexColor(el.style?.borderTopColor || el.style?.borderBottomColor || el.style?.backgroundColor || '#cbd5e1') || 'CBD5E1';
+            const bStyle = /dashed/i.test(bTop) ? 'dashed' : (/dotted/i.test(bTop) ? 'dotted' : (/double/i.test(bTop) ? 'double' : 'single'));
+            const pxMatch = bTop.match(/([\d.]+)\s*(px|pt)/i);
+            const ptThick = pxMatch ? (pxMatch[2].toLowerCase() === 'pt' ? parseFloat(pxMatch[1]) : parseFloat(pxMatch[1]) * 0.75) : 1.5;
+            const szEighths = Math.max(4, Math.min(48, Math.round(ptThick * 8)));
+            return `<w:p><w:pPr><w:spacing w:before="80" w:after="80"/><w:pBdr><w:bottom w:val="${bStyle}" w:sz="${szEighths}" w:space="1" w:color="${bCol}"/></w:pBdr></w:pPr></w:p>`;
+          }
+
           if (el.classList?.contains('doc-custom-note') || el.classList?.contains('doc-interactive-note') || el.classList?.contains('onenote-sticky-note') || el.classList?.contains('doc-callout')) {
             const bgFill = toHexColor(el.style?.backgroundColor) || (el.classList.contains('doc-callout') ? 'F0F9FF' : 'FEF9C3');
             const brdCol = toHexColor(el.style?.borderColor) || (el.classList.contains('doc-callout') ? '0284C7' : 'EAB308');
@@ -2730,11 +2806,27 @@ ${bodyInner}
           const pBg = toHexColor(el.style?.backgroundColor);
           if (pBg) pPr += `<w:shd w:val="clear" w:color="auto" w:fill="${pBg}"/>`;
 
-          if (el.style?.lineHeight) {
-            const lhVal = parseFloat(el.style.lineHeight);
-            if (!isNaN(lhVal)) {
-              pPr += `<w:spacing w:line="${Math.round(lhVal * 240)}" w:lineRule="auto"/>`;
-            }
+          const toTwipsCss = (v) => {
+            if (!v || v === '0' || v === '0px' || v === '0pt') return 0;
+            const m = String(v).trim().match(/^(-?[\d.]+)\s*(pt|px)?$/i);
+            if (!m) return null;
+            const n = parseFloat(m[1]);
+            if (isNaN(n)) return null;
+            return Math.max(0, Math.round((m[2]?.toLowerCase() === 'px' ? n * 0.75 : n) * 20));
+          };
+          const befTw = toTwipsCss(el.style?.marginTop);
+          const aftTw = toTwipsCss(el.style?.marginBottom);
+          const lhVal = el.style?.lineHeight ? parseFloat(el.style.lineHeight) : NaN;
+          if (befTw !== null || aftTw !== null || !isNaN(lhVal)) {
+            pPr += '<w:spacing';
+            if (befTw !== null) pPr += ` w:before="${befTw}"`;
+            if (aftTw !== null) pPr += ` w:after="${aftTw}"`;
+            if (!isNaN(lhVal)) pPr += ` w:line="${Math.round(lhVal * 240)}" w:lineRule="auto"`;
+            pPr += '/>';
+          }
+          const bBotCol = toHexColor(el.style?.borderBottomColor);
+          if (el.style?.borderBottomStyle && el.style.borderBottomStyle !== 'none' && bBotCol) {
+            pPr += `<w:pBdr><w:bottom w:val="single" w:sz="6" w:space="1" w:color="${bBotCol}"/></w:pBdr>`;
           }
           pPr += '</w:pPr>';
 

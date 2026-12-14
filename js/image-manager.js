@@ -21,6 +21,7 @@
       window.DocFlow.UI.Tabs.saveCurrent();
       window.DocFlow.UI.Tabs.save();
     }
+    window.DocFlow?.Editor?.saveSnapshot?.(true);
   }
 
   const SUPPORTED_IMAGE_EXTS = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg', 'avif', 'ico'];
@@ -166,6 +167,7 @@
       showToast('Editing is disabled in Read Mode', 'info');
       return;
     }
+    window.DocFlow?.Editor?.saveSnapshot?.();
     const img = document.createElement('img');
     img.src = src;
     img.alt = alt || 'Document image';
@@ -589,6 +591,7 @@
     }
 
     if (cutSource && document.contains(target)) {
+      window.DocFlow?.Editor?.saveSnapshot?.();
       const parentDock = target.closest('.excel-chart-dock-area');
       const isLine = isNoteElement(target) || target.tagName === 'HR' || target.classList?.contains('doc-custom-line');
       target.remove();
@@ -1222,6 +1225,7 @@
       handle.addEventListener('mousedown', e => {
         e.preventDefault();
         e.stopPropagation();
+        window.DocFlow?.Editor?.saveSnapshot?.();
         startX = e.clientX;
         startY = e.clientY;
         startWidth = img.offsetWidth;
@@ -1233,6 +1237,7 @@
       handle.addEventListener('touchstart', e => {
         if (e.cancelable) e.preventDefault();
         e.stopPropagation();
+        window.DocFlow?.Editor?.saveSnapshot?.();
         startX = e.touches[0].clientX;
         startY = e.touches[0].clientY;
         startWidth = img.offsetWidth;
@@ -1261,6 +1266,7 @@
     });
 
     const startImgMove = (clientX, clientY) => {
+      window.DocFlow?.Editor?.saveSnapshot?.();
       isMoving = true;
       moveHandle.style.pointerEvents = 'none';
       const slideCard = img.closest('.pptx-slide-card');
@@ -1667,6 +1673,7 @@
     // Size Select
     const sizeSelect = toolbar.querySelector('#dfImgSizeSelect');
     sizeSelect?.addEventListener('change', e => {
+      window.DocFlow?.Editor?.saveSnapshot?.();
       const val = e.target.value;
       if (val === 'auto') {
         img.style.width = 'auto';
@@ -1681,6 +1688,7 @@
     // Wrap Select
     const wrapSelect = toolbar.querySelector('#dfImgWrapSelect');
     wrapSelect?.addEventListener('change', e => {
+      window.DocFlow?.Editor?.saveSnapshot?.();
       const mode = e.target.value;
       setImageWrapMode(img, mode);
       persistVisualState();
@@ -1692,6 +1700,7 @@
     // Shadow Select (Issue 3: Shape & Icon Shadows)
     const shadowSelect = toolbar.querySelector('#dfImgShadowSelect');
     shadowSelect?.addEventListener('change', e => {
+      window.DocFlow?.Editor?.saveSnapshot?.();
       const val = e.target.value;
       if (val === 'none') {
         img.style.filter = '';
@@ -1715,8 +1724,10 @@
         window.DocFlow.Editor?.writeAfterElement?.(img);
         return;
       } else if (action === 'shape-text') {
+        window.DocFlow?.Editor?.saveSnapshot?.();
         wrapImageWithCenterText(img);
       } else if (action === 'rotate-ccw' || action === 'rotate-cw') {
+        window.DocFlow?.Editor?.saveSnapshot?.();
         const curRot = parseFloat(img.dataset.rotation || '0') || 0;
         const delta = action === 'rotate-cw' ? 90 : -90;
         const nextRot = ((curRot + delta) % 360 + 360) % 360;
@@ -1727,18 +1738,21 @@
         persistVisualState();
         showToast(`Rotated ${nextRot}°`, 'info');
       } else if (action === 'align-left') {
+        window.DocFlow?.Editor?.saveSnapshot?.();
         setImageWrapMode(img, 'left');
         showImageToolbar(img);
         positionAllHandles(img);
         persistVisualState();
         showToast('Image aligned left', 'info');
       } else if (action === 'align-center') {
+        window.DocFlow?.Editor?.saveSnapshot?.();
         setImageWrapMode(img, 'center');
         showImageToolbar(img);
         positionAllHandles(img);
         persistVisualState();
         showToast('Image centered', 'info');
       } else if (action === 'align-right') {
+        window.DocFlow?.Editor?.saveSnapshot?.();
         setImageWrapMode(img, 'right');
         showImageToolbar(img);
         positionAllHandles(img);
@@ -1756,6 +1770,7 @@
           confirmText: 'Save',
           onConfirm: (newAlt) => {
             if (newAlt !== null && newAlt !== undefined) {
+              window.DocFlow?.Editor?.saveSnapshot?.();
               img.alt = newAlt.trim();
               persistVisualState();
               showToast('Image description updated', 'info');
@@ -1763,6 +1778,7 @@
           }
         });
       } else if (action === 'delete') {
+        window.DocFlow?.Editor?.saveSnapshot?.();
         const parentDock = img.closest('.excel-chart-dock-area');
         img.remove();
         if (parentDock && !parentDock.querySelector('.doc-chart-container')) {
@@ -1965,6 +1981,7 @@
 
     cropModal.querySelector('#dfCropApply').onclick = () => {
       cropModal.classList.remove('show');
+      window.DocFlow?.Editor?.saveSnapshot?.();
       const croppedCanvas = document.createElement('canvas');
       croppedCanvas.width = Math.max(1, cropRect.w);
       croppedCanvas.height = Math.max(1, cropRect.h);
@@ -2006,6 +2023,7 @@
       const slideCard = img.closest('.pptx-slide-card');
       const isFreeDocEl = !slideCard && (['behind', 'front', 'free'].includes(img.dataset?.wrap || '') || getComputedStyle(img).position === 'absolute');
       if (!slideCard && !isFreeDocEl) return;
+      window.DocFlow?.Editor?.saveSnapshot?.();
       if (e.cancelable) e.preventDefault();
       e.stopPropagation();
       selectImage(img);
@@ -2304,13 +2322,14 @@
           return; // Allow normal typing/backspace inside shape text editor
         }
         e.preventDefault();
+        window.DocFlow?.Editor?.saveSnapshot?.();
         const parentDock = selectedImage.closest('.excel-chart-dock-area');
         selectedImage.remove();
         if (parentDock && !parentDock.querySelector('.doc-chart-container')) {
           parentDock.remove();
         }
         deselectImage();
-        window.DocFlow.Editor?.notifyChange();
+        persistVisualState();
         showToast('Element deleted', 'info');
       } else if (selectedLine && (e.key === 'Delete' || e.key === 'Backspace')) {
         const isNote = isNoteElement(selectedLine);
@@ -2318,9 +2337,10 @@
           return; // Allow normal typing/backspace inside note
         }
         e.preventDefault();
+        window.DocFlow?.Editor?.saveSnapshot?.();
         selectedLine.remove();
         deselectLine();
-        window.DocFlow.Editor?.notifyChange();
+        persistVisualState();
         showToast(isNote ? 'Note deleted' : 'Line deleted', 'info');
       }
     });
@@ -2978,9 +2998,10 @@
     });
 
     popover.querySelector('#dfLinePopDelete')?.addEventListener('click', () => {
+      window.DocFlow?.Editor?.saveSnapshot?.();
       line.remove();
       deselectLine();
-      window.DocFlow.Editor?.notifyChange();
+      persistVisualState();
       showToast(isNote ? 'Note deleted' : 'Line deleted', 'info');
     });
   }
@@ -3028,6 +3049,7 @@
       if (!inExcel && !inPpt && !isFreeDocShape) return;
 
       selectImage(shape);
+      window.DocFlow?.Editor?.saveSnapshot?.();
       isDragging = true;
       startX = e.clientX;
       startY = e.clientY;
@@ -3386,16 +3408,14 @@
       showToast('Editing is disabled in Read Mode', 'info');
       return;
     }
+    window.DocFlow?.Editor?.saveSnapshot?.();
     const w = (customParams && customParams.width) ? customParams.width : size;
     const h = (customParams && customParams.height) ? customParams.height : ((shapeType === 'rectangle' || shapeType === 'rounded-rect' || shapeType === 'callout') ? Math.round(w * 0.65) : w);
     const svgHtml = getShapeSvg(shapeType, fill, stroke, strokeWidth, size, customParams);
     const shapeId = 'shape_' + Date.now();
     const shapeName = shapeType.replace(/-/g, ' ').replace(/\b\w/g, l => l.toUpperCase());
     const filterStyle = (shadow && shadow !== 'none') ? `filter:${shadow};` : '';
-    const shapeHtml = `
-      <div class="doc-shape-container" id="${shapeId}" data-shape="${shapeType}" data-shape-name="${shapeName}" data-shadow="${shadow}" data-wrap="inline" data-align="inline" title="Shape: ${shapeName}" data-fill="${fill}" data-stroke="${stroke}" data-stroke-width="${strokeWidth}" contenteditable="false" style="width:${w}px;height:${h}px;${filterStyle}display:inline-block;cursor:pointer;position:relative;margin:2px 6px 2px 0;vertical-align:middle;">
-        ${svgHtml}
-      </div>&nbsp;`;
+    const shapeHtml = `<div class="doc-shape-container" id="${shapeId}" data-shape="${shapeType}" data-shape-name="${shapeName}" data-shadow="${shadow}" data-wrap="inline" data-align="inline" title="Shape: ${shapeName}" data-fill="${fill}" data-stroke="${stroke}" data-stroke-width="${strokeWidth}" contenteditable="false" draggable="false" style="width:${w}px;height:${h}px;${filterStyle}display:inline-block;cursor:pointer;position:relative;margin:2px 6px 2px 0;vertical-align:middle;">${svgHtml}</div>&nbsp;`;
 
     const activeSlide = window.DocFlow?.getCurrentSlideWrapper?.() || document.querySelector('.pptx-slide-wrapper.active-slide') || document.querySelector('.pptx-slide-card.active-slide') || document.querySelector('.pptx-slide-card');
     const isPpt = !!activeSlide && (document.body.classList.contains('slide-deck-mode') || window.DocFlow?.isPptxDocument?.());
@@ -3462,15 +3482,13 @@
     }
 
     window.DocFlow.Editor?.insertHtmlAtCursor(shapeHtml);
+    const insertedElNow = document.getElementById(shapeId);
+    if (insertedElNow) {
+      attachShapeListeners(insertedElNow);
+      selectImage(insertedElNow);
+    }
     persistVisualState();
-
-    setTimeout(() => {
-      const el = document.getElementById(shapeId);
-      if (el) {
-        attachShapeListeners(el);
-        selectImage(el);
-      }
-    }, 50);
+    return insertedElNow;
   }
 
   let isImageManagerInitialized = false;

@@ -401,7 +401,12 @@
             if (editorWrap) editorWrap.classList.add('is-excel-mode');
           } else {
             editor.classList.remove('excel-view-mode');
-            if (editorWrap) editorWrap.classList.remove('is-excel-mode');
+            if (editorWrap) {
+              editorWrap.classList.remove('is-excel-mode');
+              delete editorWrap.dataset.excelZoom;
+              editorWrap.style.removeProperty('--df-excel-zoom');
+              editorWrap._dfExcelScale = 1;
+            }
           }
 
           // Link Excel formula bar with table cells & setup interactions
@@ -790,7 +795,8 @@
               }
             } else if (action === 'print') {
               if (this.activeId !== tab.id) this.switchTo(tab.id);
-              window.print();
+              if (window.DocFlow?.triggerPrint) window.DocFlow.triggerPrint();
+              else window.print();
             } else if (action === 'close') {
               this.close(tab.id);
             }
@@ -1074,8 +1080,13 @@
     initRibbonScroll();
   }
 
+  let lastViewportWidth = window.innerWidth;
   window.addEventListener('resize', () => {
-    closeAllPopovers();
+    const curW = window.innerWidth;
+    if (Math.abs(curW - lastViewportWidth) > 20) {
+      lastViewportWidth = curW;
+      closeAllPopovers();
+    }
     handleRibbonResize();
   });
 

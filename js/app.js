@@ -1719,8 +1719,10 @@
       const tab = window.DocFlow.UI.Tabs.create(fullName, content, ext.toUpperCase(), 'edit');
       window.DocFlow.UI.Tabs.activateTab(tab);
       setTimeout(() => {
-        window.DocFlow.Editor?.resetHistoryForTab?.(content);
-        window.DocFlow.Editor?.setCursorToStart?.();
+        if (!document.body.classList.contains('docx-mode')) {
+          window.DocFlow.Editor?.resetHistoryForTab?.(content);
+          window.DocFlow.Editor?.setCursorToStart?.();
+        }
       }, 50);
 
       Recent.add({
@@ -1937,10 +1939,20 @@
     });
   }
 
-  // Standalone Print Handler (File Menu & Ctrl+P)
+  // Standalone Print Handler (File Menu, Mobile Buttons & Ctrl+P)
   function triggerPrint() {
     if (window.DocFlow.currentMode === 'closed' || !window.DocFlow.UI.Tabs.activeId) {
       showToast('Open a document first to print', 'info');
+      return;
+    }
+    if (document.activeElement && (document.activeElement.isContentEditable || document.activeElement.closest?.('#editor, #wordpageApp, .excel-spreadsheet-container'))) {
+      try { document.activeElement.blur(); } catch (_) { }
+    }
+    if (window.DocFlow?.UI?.closeAllPopovers) {
+      window.DocFlow.UI.closeAllPopovers();
+    }
+    if (window.DocFlow.currentMode === 'view' && window.DocFlow.PDF?.printCurrentPdf) {
+      window.DocFlow.PDF.printCurrentPdf();
       return;
     }
     const excelContainer = document.querySelector('.excel-spreadsheet-container');
@@ -1976,10 +1988,14 @@
       openModal('#pptxPrintModal');
       return;
     }
-    if (document.body.classList.contains('docx-mode') && window.DocEditor?.paginateNow) {
-      window.DocEditor.paginateNow();
+    if (document.body.classList.contains('docx-mode')) {
+      document.documentElement.classList.add('df-printing-docx');
+      window.DocFlow.ImageManager?.deselectImage?.();
+      window.DocFlow.ImageManager?.deselectLine?.();
+      if (window.DocEditor?.paginateNow) window.DocEditor.paginateNow();
     }
     setupDynamicDocPrintStyle();
+    window._dfPrintPreparedAt = Date.now();
     window.print();
   }
 
@@ -2123,9 +2139,9 @@
     `;
 
     document.body.classList.add('print-excel-mode');
-    setTimeout(() => {
-      window.print();
-    }, 40);
+    void document.body.offsetHeight;
+    window._dfPrintPreparedAt = Date.now();
+    window.print();
   }
 
   // Hook up Excel Print Modal Buttons
@@ -2173,9 +2189,9 @@
     document.body.classList.remove('print-pptx-mode', 'print-pptx-current', 'print-pptx-all');
     document.body.classList.add('print-pptx-mode', scope === 'current' ? 'print-pptx-current' : 'print-pptx-all');
 
-    setTimeout(() => {
-      window.print();
-    }, 40);
+    void document.body.offsetHeight;
+    window._dfPrintPreparedAt = Date.now();
+    window.print();
   }
 
   $('#pptxPrintCancelBtn')?.addEventListener('click', () => {
@@ -2221,17 +2237,25 @@
 
   // Multi-Page Print Watermark Replicator & Dynamic Page Geometry
   window.addEventListener('beforeprint', () => {
+    const recentlyPrepared = Date.now() - (window._dfPrintPreparedAt || 0) < 1500;
     window.DocFlow.ImageManager?.deselectImage?.();
     window.DocFlow.ImageManager?.deselectLine?.();
-    if (document.body.classList.contains('docx-mode') && window.DocEditor?.paginateNow) {
-      window.DocEditor.paginateNow();
+    if (document.body.classList.contains('docx-mode')) {
+      document.documentElement.classList.add('df-printing-docx');
+      if (!recentlyPrepared && window.DocEditor?.paginateNow) {
+        window.DocEditor.paginateNow();
+      }
     }
     const ed = $('#editor');
     if (ed && !isExcelExtensionDoc() && !isPptxDocument() && !isPdfExtensionDoc()) {
-      ed.dataset.dfPrePrintPadding = ed.style.padding || '';
+      if (!('dfPrePrintPadding' in ed.dataset)) {
+        ed.dataset.dfPrePrintPadding = ed.style.padding || '';
+      }
       ed.style.removeProperty('padding');
     }
-    setupDynamicDocPrintStyle();
+    if (!recentlyPrepared) {
+      setupDynamicDocPrintStyle();
+    }
     const existing = document.getElementById('dfPrintFixedWatermark');
     if (existing) existing.remove();
     if (window.DocFlow.activeWatermark && window.DocFlow.activeWatermark.text && window.DocFlow.activeWatermark.text !== 'none') {
@@ -2244,6 +2268,8 @@
   });
 
   window.addEventListener('afterprint', () => {
+    window._dfPrintPreparedAt = 0;
+    document.documentElement.classList.remove('df-printing-docx');
     const wm = document.getElementById('dfPrintFixedWatermark');
     if (wm) wm.remove();
     const ed = $('#editor');
@@ -2296,29 +2322,156 @@
     }
   }
 
-  // Zoom Management (Document-only scaling; never zooms app shell)
+  // Zoom Management (Document-only scaling; focal-preserving across all 6 editors without mutating content/Excel structure)
   let currentZoom = 100;
   function setEditorZoom(val, opts = {}) {
+    if (window.DocFlow?.currentMode === 'view' && window.DocFlow?.PDF?.setPdfZoom && !opts?._fromPdf) {
+      window.DocFlow.PDF.setPdfZoom(val, opts);
+      return;
+    }
+
     currentZoom = Math.min(300, Math.max(50, Math.round(Number(val) || 100)));
     const scale = currentZoom / 100;
+    const previewModal = document.getElementById('codePreviewModal');
+    if (previewModal && previewModal.classList.contains('show')) {
+      const mdArea = document.getElementById('mdPreviewRenderedArea');
+      const iframe = document.getElementById('codePreviewIframe');
+      if (mdArea && mdArea.style.display !== 'none') {
+        const prevScale = mdArea._dfPreviewZoom || 1;
+        const r = mdArea.getBoundingClientRect();
+        const fx = (opts && typeof opts.focalX === 'number') ? (opts.focalX - r.left) : r.width / 2;
+        const fy = (opts && typeof opts.focalY === 'number') ? (opts.focalY - r.top) : r.height / 2;
+        const docX = (mdArea.scrollLeft + fx) / prevScale;
+        const docY = (mdArea.scrollTop + fy) / prevScale;
+        mdArea.style.zoom = scale === 1 ? '' : String(scale);
+        mdArea._dfPreviewZoom = scale;
+        mdArea.scrollLeft = Math.max(0, docX * scale - fx);
+        mdArea.scrollTop = Math.max(0, docY * scale - fy);
+      } else if (iframe && iframe.style.display !== 'none') {
+        try {
+          const iBody = iframe.contentDocument?.body;
+          if (iBody) iBody.style.zoom = scale === 1 ? '' : String(scale);
+        } catch (_) {}
+      }
+      const label = $('#editorZoomLabel');
+      if (label) label.textContent = `${currentZoom}%`;
+      if (!opts || !opts.quiet) {
+        showToast(currentZoom === 100 ? 'Restored zoom to 100%' : `Zoom: ${currentZoom}%`, 'info');
+      }
+      return;
+    }
+
     const isDocx = document.body.classList.contains('docx-mode');
     const edWrap = $('#editorWrap');
     const page = $('.editor-page');
+    const excelContainer = page ? page.querySelector('.excel-spreadsheet-container') : null;
+    const excelViewport = excelContainer ? excelContainer.querySelector('.excel-sheet-viewport') : null;
     const excelTable = page ? page.querySelector('.excel-grid-table') : null;
 
     document.body.classList.toggle('doc-zoomed', currentZoom !== 100);
 
     if (isDocx && window.DocEditor?.setZoom) {
-      window.DocEditor.setZoom(currentZoom);
+      if (edWrap) {
+        delete edWrap.dataset.excelZoom;
+        edWrap.style.removeProperty('--df-excel-zoom');
+      }
+      window.DocEditor.setZoom(currentZoom, opts);
     } else if (excelTable && (isExcelExtensionDoc() || edWrap?.classList.contains('is-excel-mode'))) {
       if (page) {
         page.style.transform = '';
         page.style.transformOrigin = '';
         page.style.marginBottom = '';
+        page.style.marginRight = '';
+        page._dfZoomScale = 1;
       }
-      excelTable.style.transform = scale === 1 ? '' : `scale(${scale})`;
-      excelTable.style.transformOrigin = 'top left';
+      // Clean any legacy transform off the serialized table DOM
+      if (excelTable.style.transform) excelTable.style.transform = '';
+      if (excelTable.style.transformOrigin) excelTable.style.transformOrigin = '';
+
+      const vp = excelViewport || edWrap;
+      const prevScale = (edWrap && edWrap._dfExcelScale) ? edWrap._dfExcelScale : 1;
+      let fx = null, fy = null, vpRect = null;
+      if (vp) {
+        vpRect = vp.getBoundingClientRect();
+        if (opts && typeof opts.focalX === 'number' && typeof opts.focalY === 'number') {
+          fx = opts.focalX - vpRect.left;
+          fy = opts.focalY - vpRect.top;
+        } else {
+          const actCell = (window._activeExcelCell && vp.contains(window._activeExcelCell)) ? window._activeExcelCell : vp.querySelector('td.excel-cell-selected');
+          if (actCell) {
+            const cr = actCell.getBoundingClientRect();
+            if (cr.bottom >= vpRect.top && cr.top <= vpRect.bottom && cr.right >= vpRect.left && cr.left <= vpRect.right) {
+              fx = (cr.left + cr.width / 2) - vpRect.left;
+              fy = (cr.top + cr.height / 2) - vpRect.top;
+            }
+          }
+        }
+        if (fx === null) fx = vpRect.width / 2;
+        if (fy === null) fy = vpRect.height * 0.4;
+      }
+
+      const prevDocX = vp ? (vp.scrollLeft + fx) / prevScale : 0;
+      const prevDocY = vp ? (vp.scrollTop + fy) / prevScale : 0;
+
+      if (edWrap) {
+        edWrap._dfExcelScale = scale;
+        if (scale === 1) {
+          delete edWrap.dataset.excelZoom;
+          edWrap.style.removeProperty('--df-excel-zoom');
+        } else {
+          edWrap.dataset.excelZoom = String(currentZoom);
+          edWrap.style.setProperty('--df-excel-zoom', String(scale));
+        }
+      }
+
+      if (vp) {
+        vp.scrollLeft = Math.max(0, prevDocX * scale - fx);
+        vp.scrollTop = Math.max(0, prevDocY * scale - fy);
+      }
     } else if (page) {
+      if (edWrap) {
+        delete edWrap.dataset.excelZoom;
+        edWrap.style.removeProperty('--df-excel-zoom');
+        edWrap._dfExcelScale = 1;
+      }
+
+      const prevScale = page._dfZoomScale || 1;
+      const wrapRect = edWrap ? edWrap.getBoundingClientRect() : { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight, width: window.innerWidth, height: window.innerHeight };
+      let focusViewX = (opts && typeof opts.focalX === 'number') ? opts.focalX : null;
+      let focusViewY = (opts && typeof opts.focalY === 'number') ? opts.focalY : null;
+
+      if (focusViewX === null || focusViewY === null) {
+        let anchorRect = null;
+        try {
+          const sel = window.getSelection();
+          if (sel && sel.rangeCount > 0 && page.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+            const rr = sel.getRangeAt(0).getBoundingClientRect();
+            if (rr && (rr.height > 0 || rr.width > 0) && rr.bottom >= wrapRect.top && rr.top <= wrapRect.bottom) {
+              anchorRect = rr;
+            }
+          }
+        } catch (_) {}
+        if (!anchorRect && isPptxDocument()) {
+          const actSlide = page.querySelector('.pptx-slide-wrapper.active-slide') || page.querySelector('.pptx-slide-wrapper');
+          if (actSlide) {
+            const sr = actSlide.getBoundingClientRect();
+            if (sr.bottom >= wrapRect.top && sr.top <= wrapRect.bottom) anchorRect = sr;
+          }
+        }
+        if (anchorRect) {
+          focusViewX = anchorRect.left + anchorRect.width / 2;
+          focusViewY = anchorRect.top + anchorRect.height / 2;
+        } else {
+          focusViewX = wrapRect.left + wrapRect.width / 2;
+          focusViewY = wrapRect.top + wrapRect.height * 0.4;
+        }
+      }
+
+      const prevRect = page.getBoundingClientRect();
+      const docX = prevScale > 0 ? (focusViewX - prevRect.left) / prevScale : 0;
+      const docY = prevScale > 0 ? (focusViewY - prevRect.top) / prevScale : 0;
+
+      page._dfZoomScale = scale;
       if (scale === 1) {
         page.style.transform = '';
         page.style.transformOrigin = '';
@@ -2328,12 +2481,19 @@
         const wrapW = edWrap ? edWrap.clientWidth : window.innerWidth;
         const baseW = page.offsetWidth || wrapW;
         const baseH = page.offsetHeight || 0;
-        const overflowsX = (baseW * scale) > (wrapW - 16);
+        const overflowsX = (baseW * scale) > (wrapW - 16) || baseW > wrapW;
         page.style.transform = `scale(${scale})`;
         page.style.transformOrigin = overflowsX ? 'top left' : 'top center';
         page.style.marginBottom = baseH > 0 ? `${Math.round(baseH * (scale - 1))}px` : '';
-        page.style.marginRight = overflowsX ? `${Math.max(0, Math.round(baseW * (scale - 1)))}px` : '';
+        page.style.marginRight = overflowsX ? `${Math.max(wrapW - baseW, Math.round(baseW * (scale - 1)))}px` : '';
       }
+
+      if (edWrap) {
+        const nextRect = page.getBoundingClientRect();
+        edWrap.scrollLeft = Math.max(0, edWrap.scrollLeft + ((nextRect.left + docX * scale) - focusViewX));
+        edWrap.scrollTop = Math.max(0, edWrap.scrollTop + ((nextRect.top + docY * scale) - focusViewY));
+      }
+      window.DocFlow?.ImageManager?.refreshElementListeners?.();
     }
 
     const label = $('#editorZoomLabel');
@@ -2343,7 +2503,7 @@
     }
   }
 
-  // Document-Only Mobile Pinch-to-Zoom for PDF, DOCX, Rich Editor & Read Mode
+  // Document-Only Mobile Pinch-to-Zoom & Ctrl+Wheel Focal Zoom for PDF, DOCX, HTML, MD, TXT, Excel & Previews
   function initMobilePinchZoom() {
     if (window._dfPinchZoomInit) return;
     window._dfPinchZoomInit = true;
@@ -2353,11 +2513,19 @@
     let startDist = 0;
     let startZoom = 100;
     let liveZoom = 100;
+    let lastMidX = 0;
+    let lastMidY = 0;
+    let pdfAnchor = null;
 
     const getTouchDist = (t1, t2) => Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+    const getTouchMid = (t1, t2) => ({ x: (t1.clientX + t2.clientX) / 2, y: (t1.clientY + t2.clientY) / 2 });
 
     const isInsideDocSurface = (el) => {
       if (!el || !el.closest) return '';
+      const previewModal = $('#codePreviewModal');
+      if (previewModal && previewModal.classList.contains('show') && el.closest('#mdPreviewRenderedArea')) {
+        return 'preview';
+      }
       if (el.closest('.topbar, .ribbon-container, .tab-bar, .statusbar, .read-mode-action-bar, .pdf-controls, .modal-overlay, .pptx-slide-sidebar')) {
         return '';
       }
@@ -2380,9 +2548,43 @@
       window._dfPinchZooming = true;
       pinchKind = surface;
       startDist = Math.max(10, getTouchDist(e.touches[0], e.touches[1]));
-      if (surface === 'pdf') startZoom = getActivePdfZoom();
-      else if (surface === 'docx') startZoom = getActiveDocxZoom();
-      else startZoom = currentZoom || 100;
+      const mid = getTouchMid(e.touches[0], e.touches[1]);
+      lastMidX = mid.x;
+      lastMidY = mid.y;
+
+      if (surface === 'pdf') {
+        startZoom = getActivePdfZoom();
+        const wrap = $('#pdfWrap');
+        const pagesEl = $('#pdfPages');
+        const wRect = wrap ? wrap.getBoundingClientRect() : { left: 0, top: 0 };
+        let anchorPage = 1, relX = 0.5, relY = 0.5;
+        if (pagesEl) {
+          const cards = Array.from(pagesEl.querySelectorAll('.pdf-page-wrap'));
+          const hit = cards.find(c => {
+            const r = c.getBoundingClientRect();
+            return mid.y >= r.top && mid.y <= r.bottom;
+          }) || cards[0];
+          if (hit) {
+            const hr = hit.getBoundingClientRect();
+            anchorPage = +hit.dataset.page || 1;
+            relX = hr.width > 0 ? Math.max(0, Math.min(1, (mid.x - hr.left) / hr.width)) : 0.5;
+            relY = hr.height > 0 ? Math.max(0, Math.min(1, (mid.y - hr.top) / hr.height)) : 0.5;
+          }
+        }
+        pdfAnchor = {
+          page: anchorPage,
+          relX,
+          relY,
+          wrapLeft: wRect.left,
+          wrapTop: wRect.top,
+          contentX: wrap ? (wrap.scrollLeft + (mid.x - wRect.left)) : 0,
+          contentY: wrap ? (wrap.scrollTop + (mid.y - wRect.top)) : 0
+        };
+      } else if (surface === 'docx') {
+        startZoom = getActiveDocxZoom();
+      } else {
+        startZoom = currentZoom || 100;
+      }
       liveZoom = startZoom;
     }, { capture: true, passive: false });
 
@@ -2391,14 +2593,23 @@
       e.preventDefault();
       e.stopPropagation();
       const curDist = Math.max(10, getTouchDist(e.touches[0], e.touches[1]));
+      const mid = getTouchMid(e.touches[0], e.touches[1]);
+      lastMidX = mid.x;
+      lastMidY = mid.y;
       const ratio = curDist / startDist;
+
       if (pinchKind === 'pdf') {
         liveZoom = Math.min(400, Math.max(25, Math.round(startZoom * ratio)));
+        const wrap = $('#pdfWrap');
         const pagesEl = $('#pdfPages');
         if (pagesEl) {
           const relScale = liveZoom / Math.max(1, startZoom);
+          pagesEl.style.transformOrigin = '0 0';
           pagesEl.style.transform = `scale(${relScale})`;
-          pagesEl.style.transformOrigin = 'top center';
+          if (wrap && pdfAnchor) {
+            wrap.scrollLeft = Math.max(0, pdfAnchor.contentX * relScale - (mid.x - pdfAnchor.wrapLeft));
+            wrap.scrollTop = Math.max(0, pdfAnchor.contentY * relScale - (mid.y - pdfAnchor.wrapTop));
+          }
         }
         const infoEl = $('#pdfZoomInfo');
         if (infoEl) infoEl.textContent = `${liveZoom}%`;
@@ -2406,7 +2617,7 @@
         if (ribEl) ribEl.textContent = `${liveZoom}%`;
       } else {
         liveZoom = Math.min(300, Math.max(50, Math.round(startZoom * ratio)));
-        setEditorZoom(liveZoom, { quiet: true });
+        setEditorZoom(liveZoom, { quiet: true, focalX: mid.x, focalY: mid.y });
       }
     }, { capture: true, passive: false });
 
@@ -2422,16 +2633,41 @@
           pagesEl.style.transformOrigin = '';
         }
         if (Math.abs(liveZoom - startZoom) >= 2) {
-          window.DocFlow?.PDF?.setPdfZoom?.(liveZoom, { quiet: true });
+          window.DocFlow?.PDF?.setPdfZoom?.(liveZoom, {
+            quiet: true,
+            focalPage: pdfAnchor?.page,
+            focalRelX: pdfAnchor?.relX,
+            focalRelY: pdfAnchor?.relY,
+            focalViewX: lastMidX,
+            focalViewY: lastMidY
+          });
         } else {
           const infoEl = $('#pdfZoomInfo');
           if (infoEl) infoEl.textContent = `${getActivePdfZoom()}%`;
         }
       }
+      pdfAnchor = null;
     };
 
     document.addEventListener('touchend', finishPinch, { capture: true, passive: true });
     document.addEventListener('touchcancel', finishPinch, { capture: true, passive: true });
+
+    // Ctrl / Cmd + Wheel focal zoom across HTML, MD, TXT, Word, Excel & PDF
+    document.addEventListener('wheel', (e) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const surface = isInsideDocSurface(e.target);
+      if (!surface) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const deltaStep = e.deltaY < 0 ? 10 : -10;
+      if (surface === 'pdf') {
+        window.DocFlow?.PDF?.setPdfZoom?.(getActivePdfZoom() + deltaStep, { quiet: true, focalX: e.clientX, focalY: e.clientY });
+      } else if (surface === 'docx') {
+        setEditorZoom(getActiveDocxZoom() + deltaStep, { quiet: true, focalX: e.clientX, focalY: e.clientY });
+      } else {
+        setEditorZoom(currentZoom + deltaStep, { quiet: true, focalX: e.clientX, focalY: e.clientY });
+      }
+    }, { capture: true, passive: false });
 
     // Guard against iOS/WebKit Safari outer viewport gesture zooming
     document.addEventListener('gesturestart', (e) => { e.preventDefault(); }, { passive: false });
@@ -7147,7 +7383,11 @@
       let touchTarget = null;
 
       table.addEventListener('touchstart', e => {
-        if (e.touches.length !== 1) return;
+        if (window._dfPinchZooming || e.touches.length !== 1) {
+          clearTimeout(touchTimer);
+          touchTimer = null;
+          return;
+        }
         const touch = e.touches[0];
         touchStartX = touch.clientX;
         touchStartY = touch.clientY;
@@ -7788,6 +8028,9 @@
     });
     $('#ribbonPrintBtn')?.addEventListener('click', () => {
       ribbonSaveDropdown?.classList.remove('show');
+      triggerPrint();
+    });
+    $('#readModePrintBtn')?.addEventListener('click', () => {
       triggerPrint();
     });
 
@@ -11811,9 +12054,31 @@
 
     $('#ribbonFullscreenBtn')?.addEventListener('click', () => window.DocFlow.UI?.toggleFullscreen());
 
-    $('#editorZoomInBtn')?.addEventListener('click', () => setEditorZoom(currentZoom + 10));
-    $('#editorZoomOutBtn')?.addEventListener('click', () => setEditorZoom(currentZoom - 10));
-    $('#editorZoomResetBtn')?.addEventListener('click', () => setEditorZoom(100));
+    $('#editorZoomInBtn')?.addEventListener('click', () => {
+      if (window.DocFlow?.currentMode === 'view' && window.DocFlow?.PDF?.setPdfZoom) {
+        const cur = window.DocFlow.PDF.getZoomPct?.() || 100;
+        window.DocFlow.PDF.setPdfZoom(cur + 25);
+        return;
+      }
+      const base = document.body.classList.contains('docx-mode') ? (window.DocEditor?.getZoom?.() || currentZoom) : currentZoom;
+      setEditorZoom(base + 10);
+    });
+    $('#editorZoomOutBtn')?.addEventListener('click', () => {
+      if (window.DocFlow?.currentMode === 'view' && window.DocFlow?.PDF?.setPdfZoom) {
+        const cur = window.DocFlow.PDF.getZoomPct?.() || 100;
+        window.DocFlow.PDF.setPdfZoom(cur - 25);
+        return;
+      }
+      const base = document.body.classList.contains('docx-mode') ? (window.DocEditor?.getZoom?.() || currentZoom) : currentZoom;
+      setEditorZoom(base - 10);
+    });
+    $('#editorZoomResetBtn')?.addEventListener('click', () => {
+      if (window.DocFlow?.currentMode === 'view' && window.DocFlow?.PDF?.setPdfZoom) {
+        window.DocFlow.PDF.setPdfZoom(100);
+        return;
+      }
+      setEditorZoom(100);
+    });
 
     // Clear All Recent Documents & Close All Open Files (Issue 1)
     $('#clearRecentBtn')?.addEventListener('click', (e) => {

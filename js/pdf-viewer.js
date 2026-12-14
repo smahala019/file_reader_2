@@ -217,53 +217,120 @@
   }
 
   // Build Dimensions & Placeholders for all pages
-  async function buildPdfPlaceholders(expectedSeq = pdfLoadSeq, preserveScroll = false) {
+  let pdfRefRot = null;
+  async function buildPdfPlaceholders(expectedSeq = pdfLoadSeq, preserveScroll = false, focalOpts = null) {
     const pages = $('#pdfPages') || pdfPages;
     const wrap = $('#pdfWrap') || pdfWrap;
     if (!pages || !pdfDoc) return;
     if (expectedSeq !== pdfLoadSeq) return;
 
-    const prevScrollRatio = (preserveScroll && wrap && wrap.scrollHeight > 0)
-      ? (wrap.scrollTop / wrap.scrollHeight)
-      : 0;
+    const existingWraps = Array.from(pages.querySelectorAll('.pdf-page-wrap'));
+    const canReuse = preserveScroll && existingWraps.length === pdfTotalPages && pdfRefW > 0 && pdfRefRot === pdfRotation;
 
-    pages.innerHTML = '';
-    if (wrap && !preserveScroll) wrap.scrollTop = 0;
-    pdfRefW = 612;
-    pdfRefH = 792;
+    let anchorPageNum = pdfCurrentPage || 1;
+    let anchorRelX = 0.5;
+    let anchorRelY = 0.35;
+    let focusViewX = null;
+    let focusViewY = null;
 
-    try {
-      const p1 = await pdfDoc.getPage(1);
-      if (expectedSeq !== pdfLoadSeq) return;
-      const vp = p1.getViewport({ scale: 1, rotation: ((p1.rotate || 0) + pdfRotation) % 360 });
-      pdfRefW = vp.width;
-      pdfRefH = vp.height;
-    } catch (e) { }
+    if (preserveScroll && wrap) {
+      const wrapRect = wrap.getBoundingClientRect();
+      focusViewX = (focalOpts && typeof focalOpts.focalX === 'number') ? focalOpts.focalX : ((focalOpts && typeof focalOpts.focalViewX === 'number') ? focalOpts.focalViewX : (wrapRect.left + wrapRect.width / 2));
+      focusViewY = (focalOpts && typeof focalOpts.focalY === 'number') ? focalOpts.focalY : ((focalOpts && typeof focalOpts.focalViewY === 'number') ? focalOpts.focalViewY : (wrapRect.top + wrapRect.height * 0.45));
 
-    if (expectedSeq !== pdfLoadSeq) return;
-    const availW = Math.max(240, (wrap && wrap.clientWidth > 0 ? wrap.clientWidth : window.innerWidth) - 32);
-    const baseScale100 = pdfRefW > 0 ? Math.min(PDF_BASE_SCALE, availW / pdfRefW) : PDF_BASE_SCALE;
-    const effectiveScale = Math.max(0.2, baseScale100 * (pdfZoomPct / 100));
-    const cssW = pdfRefW * effectiveScale;
-    const cssH = pdfRefH * effectiveScale;
-
-    for (let i = 1; i <= pdfTotalPages; i++) {
-      const pageWrap = document.createElement('div');
-      pageWrap.className = 'pdf-page-wrap';
-      pageWrap.dataset.page = i;
-      pageWrap.style.width = cssW + 'px';
-      pageWrap.style.height = cssH + 'px';
-      pageWrap.innerHTML = `
-        <div class="pdf-loading" style="padding:40px;position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);">
-          <i class="fas fa-spinner"></i>
-        </div>
-        <span class="pdf-page-num">${i}</span>
-      `;
-      pages.appendChild(pageWrap);
+      if (focalOpts && focalOpts.focalPage && focalOpts.focalRelX != null && focalOpts.focalRelY != null) {
+        anchorPageNum = Math.max(1, Math.min(pdfTotalPages, focalOpts.focalPage));
+        anchorRelX = focalOpts.focalRelX;
+        anchorRelY = focalOpts.focalRelY;
+      } else if (existingWraps.length) {
+        let bestWrap = existingWraps.find(w => {
+          const r = w.getBoundingClientRect();
+          return focusViewY >= r.top && focusViewY <= r.bottom;
+        });
+        if (!bestWrap) {
+          let bestDist = Infinity;
+          existingWraps.forEach(w => {
+            const r = w.getBoundingClientRect();
+            const d = Math.abs((r.top + r.bottom) / 2 - focusViewY);
+            if (d < bestDist) { bestDist = d; bestWrap = w; }
+          });
+        }
+        if (bestWrap) {
+          const r = bestWrap.getBoundingClientRect();
+          anchorPageNum = +bestWrap.dataset.page || 1;
+          anchorRelX = r.width > 0 ? Math.max(0, Math.min(1, (focusViewX - r.left) / r.width)) : 0.5;
+          anchorRelY = r.height > 0 ? Math.max(0, Math.min(1, (focusViewY - r.top) / r.height)) : 0.5;
+        }
+      }
     }
 
-    if (preserveScroll && wrap && prevScrollRatio > 0) {
-      wrap.scrollTop = Math.round(prevScrollRatio * wrap.scrollHeight);
+    if (!canReuse) {
+      const prevScrollRatio = (preserveScroll && wrap && wrap.scrollHeight > 0)
+        ? (wrap.scrollTop / wrap.scrollHeight)
+        : 0;
+      pages.innerHTML = '';
+      if (wrap && !preserveScroll) wrap.scrollTop = 0;
+
+      if (!pdfRefW || pdfRefRot !== pdfRotation) {
+        pdfRefW = 612;
+        pdfRefH = 792;
+        try {
+          const p1 = await pdfDoc.getPage(1);
+          if (expectedSeq !== pdfLoadSeq) return;
+          const vp = p1.getViewport({ scale: 1, rotation: ((p1.rotate || 0) + pdfRotation) % 360 });
+          pdfRefW = vp.width;
+          pdfRefH = vp.height;
+          pdfRefRot = pdfRotation;
+        } catch (e) { }
+      }
+
+      if (expectedSeq !== pdfLoadSeq) return;
+      const baseScale100 = PDF_BASE_SCALE;
+      const effectiveScale = Math.max(0.2, baseScale100 * (pdfZoomPct / 100));
+      const cssW = pdfRefW * effectiveScale;
+      const cssH = pdfRefH * effectiveScale;
+
+      for (let i = 1; i <= pdfTotalPages; i++) {
+        const pageWrap = document.createElement('div');
+        pageWrap.className = 'pdf-page-wrap';
+        pageWrap.dataset.page = i;
+        pageWrap.style.width = cssW + 'px';
+        pageWrap.style.height = cssH + 'px';
+        pageWrap.innerHTML = `
+          <div class="pdf-loading" style="padding:40px;position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);">
+            <i class="fas fa-spinner"></i>
+          </div>
+          <span class="pdf-page-num">${i}</span>
+        `;
+        pages.appendChild(pageWrap);
+      }
+
+      if (preserveScroll && wrap && prevScrollRatio > 0) {
+        wrap.scrollTop = Math.round(prevScrollRatio * wrap.scrollHeight);
+      }
+    } else {
+      const baseScale100 = PDF_BASE_SCALE;
+      const effectiveScale = Math.max(0.2, baseScale100 * (pdfZoomPct / 100));
+      const cssW = pdfRefW * effectiveScale;
+      const cssH = pdfRefH * effectiveScale;
+
+      existingWraps.forEach(w => {
+        w.style.width = cssW + 'px';
+        w.style.height = cssH + 'px';
+        delete w.dataset.rendered;
+        delete w.dataset.rendering;
+      });
+
+      if (wrap && focusViewX !== null && focusViewY !== null) {
+        const anchorEl = pages.querySelector(`.pdf-page-wrap[data-page="${anchorPageNum}"]`);
+        if (anchorEl) {
+          const ar = anchorEl.getBoundingClientRect();
+          const curTargetX = ar.left + anchorRelX * ar.width;
+          const curTargetY = ar.top + anchorRelY * ar.height;
+          wrap.scrollLeft = Math.max(0, wrap.scrollLeft + (curTargetX - focusViewX));
+          wrap.scrollTop = Math.max(0, wrap.scrollTop + (curTargetY - focusViewY));
+        }
+      }
     }
 
     setupPdfObserver(expectedSeq);
@@ -275,8 +342,28 @@
         await renderPdfPage(1, firstPageWrap, expectedSeq);
       }
     }
+    renderVisiblePdfPages(expectedSeq);
     requestAnimationFrame(() => renderVisiblePdfPages(expectedSeq));
     setTimeout(() => renderVisiblePdfPages(expectedSeq), 120);
+
+    // Pre-render remaining pages in quiet slices so mobile/desktop print has canvases ready
+    const scheduleBackgroundPrerender = (startIdx = 1) => {
+      if (expectedSeq !== pdfLoadSeq || !pdfDoc) return;
+      const cards = Array.from(pages.querySelectorAll('.pdf-page-wrap'));
+      const maxAutoPrerender = Math.min(cards.length, 30);
+      for (let idx = startIdx - 1; idx < maxAutoPrerender; idx++) {
+        const card = cards[idx];
+        if (card && card.dataset.rendered !== 'true' && card.dataset.rendering !== 'true') {
+          renderPdfPage(idx + 1, card, expectedSeq).finally(() => {
+            if (expectedSeq === pdfLoadSeq) {
+              setTimeout(() => scheduleBackgroundPrerender(idx + 2), 90);
+            }
+          });
+          return;
+        }
+      }
+    };
+    setTimeout(() => scheduleBackgroundPrerender(1), 400);
   }
 
   // IntersectionObserver for lazy loading pages
@@ -321,10 +408,7 @@
 
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const rot = ((page.rotate || 0) + pdfRotation) % 360;
-      const wrap = $('#pdfWrap') || pdfWrap;
-      const availW = Math.max(240, (wrap && wrap.clientWidth > 0 ? wrap.clientWidth : window.innerWidth) - 32);
-      const base1Vp = page.getViewport({ scale: 1, rotation: rot });
-      const baseScale100 = base1Vp.width > 0 ? Math.min(PDF_BASE_SCALE, availW / base1Vp.width) : PDF_BASE_SCALE;
+      const baseScale100 = PDF_BASE_SCALE;
       const effectiveScale = Math.max(0.2, baseScale100 * (pdfZoomPct / 100));
       const vp = page.getViewport({ scale: effectiveScale, rotation: rot });
       const cssW = vp.width;
@@ -339,13 +423,6 @@
 
       container.style.width = cssW + 'px';
       container.style.height = cssH + 'px';
-      container.innerHTML = '';
-      container.appendChild(canvas);
-
-      const pageNumBadge = document.createElement('span');
-      pageNumBadge.className = 'pdf-page-num';
-      pageNumBadge.textContent = num;
-      container.appendChild(pageNumBadge);
 
       await page.render({
         canvasContext: ctx,
@@ -354,6 +431,12 @@
       }).promise;
 
       if (expectedSeq === pdfLoadSeq && container.isConnected) {
+        const pageNumBadge = document.createElement('span');
+        pageNumBadge.className = 'pdf-page-num';
+        pageNumBadge.textContent = num;
+        container.innerHTML = '';
+        container.appendChild(canvas);
+        container.appendChild(pageNumBadge);
         container.dataset.rendered = 'true';
       }
     } catch (e) {
@@ -393,10 +476,10 @@
     }
   }
 
-  function rerenderPdf(preserveScroll = false) {
+  function rerenderPdf(preserveScroll = false, focalOpts = null) {
     if (!pdfDoc || !pdfPages) return;
     const seq = ++pdfLoadSeq;
-    buildPdfPlaceholders(seq, preserveScroll);
+    buildPdfPlaceholders(seq, preserveScroll, focalOpts);
   }
 
   // Scroll to page with offset for the sticky header
@@ -620,6 +703,10 @@
     };
     $('#pdfRibbonInvertBtn')?.addEventListener('click', togglePdfNightAction);
     $('#pdfQuickInvertBtn')?.addEventListener('click', togglePdfNightAction);
+    $('#pdfPrintBtn')?.addEventListener('click', () => {
+      if (!requirePdfDocument('Open a PDF (.pdf) document first to print PDF')) return;
+      printCurrentPdf();
+    });
 
     // Create PDF from Images (PDF menu-bar restricted to active .pdf; Welcome screen button stays available)
     $('#pdfCreateFromImagesBtn')?.addEventListener('click', () => {
@@ -1022,7 +1109,7 @@
     pdfScale = (PDF_BASE_SCALE * pdfZoomPct) / 100;
     recordPdfState();
     updatePdfControls();
-    rerenderPdf(true);
+    rerenderPdf(true, opts);
     if (!opts || !opts.quiet) {
       showToast(pdfZoomPct === 100 ? 'Restored PDF zoom to 100%' : `PDF Zoom: ${pdfZoomPct}%`, 'info');
     }
@@ -1339,10 +1426,31 @@
 
   function printCurrentPdf() {
     const activeTab = window.DocFlow.UI.Tabs.get(window.DocFlow.UI.Tabs.activeId);
-    if (!activeTab || !activeTab.pdfData) {
+    if (!activeTab) {
       showToast('Open a PDF document first to print', 'warning');
       return;
     }
+    if (document.activeElement && typeof document.activeElement.blur === 'function') {
+      try { document.activeElement.blur(); } catch (_) { }
+    }
+    const isMobileOrCoarse = window.innerWidth <= 768 ||
+      window.matchMedia('(pointer: coarse)').matches ||
+      /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+
+    // On mobile browsers (iOS Safari / Android Chrome) or when raw binary unavailable,
+    // call window.print() synchronously inside the user tap gesture so print dialog always opens.
+    if (isMobileOrCoarse || !activeTab.pdfData) {
+      const pagesEl = $('#pdfPages') || pdfPages;
+      if (pagesEl) {
+        pagesEl.style.transform = '';
+        pagesEl.style.transformOrigin = '';
+      }
+      renderVisiblePdfPages(pdfLoadSeq);
+      void document.body.offsetHeight;
+      window.print();
+      return;
+    }
+
     const blob = new Blob([activeTab.pdfData], { type: 'application/pdf' });
     const url = URL.createObjectURL(blob);
     const iframe = document.createElement('iframe');
@@ -1355,11 +1463,16 @@
     iframe.src = url;
     document.body.appendChild(iframe);
     iframe.onload = () => {
-      setTimeout(() => {
+      try {
         iframe.focus();
         iframe.contentWindow.print();
-        setTimeout(() => document.body.removeChild(iframe), 60000);
-      }, 300);
+      } catch (_) {
+        window.print();
+      }
+      setTimeout(() => {
+        try { document.body.removeChild(iframe); } catch (_) {}
+        try { URL.revokeObjectURL(url); } catch (_) {}
+      }, 60000);
     };
   }
 

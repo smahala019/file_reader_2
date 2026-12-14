@@ -2115,10 +2115,13 @@ html, body {
   box-sizing: border-box;
 }
 
+.editor-wrap {
+  max-width: 100%;
+}
+
 .editor-wrap, #editor {
   word-break: break-word;
   overflow-wrap: break-word;
-  max-width: 100%;
 }
 
 #editor img, .editor-wrap img, .ppt-slide-canvas img {
@@ -2373,7 +2376,13 @@ html, body {
     flex-shrink: 0;
   }
   header.topbar #openBtn,
-  header.topbar #newBtn {
+  header.topbar #newBtn,
+  .ribbon-tab-btn,
+  .ribbon-panel .fmt-btn,
+  .save-dropdown-menu .dropdown-item,
+  .pdf-controls button,
+  .pdf-controls .pdf-ctrl-btn,
+  .read-mode-act-btn {
     min-width: 34px;
     min-height: 34px;
     touch-action: manipulation;
@@ -3260,26 +3269,19 @@ body.slide-deck-mode .editor-wrap {
     min-width: 0 !important;
     width: 100% !important;
     height: auto !important;
-    padding: 8px !important;
-    display: flex !important;
-    flex-direction: column !important;
-    justify-content: flex-start !important;
-    align-items: stretch !important;
-    overflow-x: hidden !important;
+    padding: 12px 10px !important;
+    display: block !important;
+    overflow-x: auto !important;
     overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
     order: 1 !important;
   }
-  .editor-page {
-    width: 100% !important;
-    max-width: 100% !important;
-    min-height: max(100%, calc(100vh - 120px)) !important;
-    height: auto !important;
+  /* Preserve desktop paper dimensions on mobile for Standard Editor & PPT slides; wrap scrolls & pinch-zooms */
+  .editor-page:not(.excel-view-mode):not(.is-pptx-deck) {
+    width: 816px !important;
+    min-width: 816px !important;
+    max-width: none !important;
     margin: 0 auto !important;
-    padding: var(--editor-page-padding, 24px 16px) !important;
-    box-shadow: 0 4px 24px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(0, 0, 0, 0.08) !important;
-    border-radius: 4px !important;
-    box-sizing: border-box !important;
-    background: #ffffff !important;
     touch-action: manipulation !important;
   }
   /* Mobile Table Row & Column Border Lines (5px width - Issue 2) */
@@ -3301,27 +3303,17 @@ body.slide-deck-mode .editor-wrap {
     border-width: 2px !important;
   }
   .editor-page.is-pptx-deck {
-    flex: 1 1 auto !important;
-    width: 100% !important;
-    max-width: 100% !important;
-    min-height: 100% !important;
+    width: 850px !important;
+    min-width: 850px !important;
+    max-width: none !important;
     padding: 0 !important;
-    margin: 0 !important;
+    margin: 0 auto !important;
     box-shadow: none !important;
     background: transparent !important;
-    display: flex !important;
-    flex-direction: column !important;
   }
-  .pptx-slide-card {
-    flex: 1 1 auto !important;
-    width: 100% !important;
-    max-width: 100% !important;
-    aspect-ratio: auto !important;
-    min-height: 100% !important;
-    max-height: none !important;
-    height: auto !important;
-    padding: 18px 14px !important;
-    box-sizing: border-box !important;
+  body.ppt-standard-4-3 .editor-page.is-pptx-deck {
+    width: 720px !important;
+    min-width: 720px !important;
   }
   .empty-state {
     padding: 14px 10px 60px !important;

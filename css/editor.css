@@ -27,16 +27,17 @@
   display: block;
 }
 
-/* Document Paper Canvas — Opens full container size, never "half document" */
+/* Document Paper Canvas — Retains original desktop paper dimensions on all screen sizes (scroll/zoom on narrow screens) */
 .editor-page {
   background: #ffffff;
   color: #1a1a1a;
   box-sizing: border-box;
   width: 816px;
-  max-width: 100%;
+  min-width: 816px;
+  max-width: none;
   min-height: max(1056px, calc(100vh - 150px));
   margin: 0 auto;
-  padding: 72px 72px;
+  padding: var(--editor-page-padding, 72px 72px);
   box-shadow: 0 4px 32px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(0, 0, 0, 0.08);
   border-radius: 3px;
   font-family: Calibri, 'Segoe UI', Arial, sans-serif;
@@ -768,38 +769,11 @@
   border-color: var(--accent);
 }
 
-/* Responsive Breakpoints for Editor */
-@media (max-width: 900px) {
-  .editor-page {
-    width: 100%;
-    max-width: 100%;
-    padding: 40px 24px;
-    min-height: calc(100vh - 140px);
-  }
-}
-
-@media (max-width: 600px) {
+/* Keep desktop document paper width & padding across tablet/mobile; .editor-wrap scrolls & pinch-zooms smoothly */
+@media screen and (max-width: 900px) {
   .editor-wrap:not(.is-excel-mode):not(:has(.excel-spreadsheet-container)):not(.pdf-night-mode) {
     padding: 14px 10px 60px;
   }
-  .editor-page:not(.is-pptx-deck):not(.excel-view-mode) {
-    width: 100%;
-    max-width: 100%;
-    padding: var(--editor-page-padding, 24px 16px);
-    margin: 0 auto;
-    border-radius: 4px;
-    box-shadow: 0 4px 24px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(0, 0, 0, 0.08);
-    min-height: max(100%, calc(100vh - 120px)) !important;
-    height: auto !important;
-    background: #ffffff;
-    font-size: 14px;
-    box-sizing: border-box !important;
-  }
-  .editor-page h1 { font-size: 24px; margin: 18px 0 10px; }
-  .editor-page h2 { font-size: 20px; margin: 16px 0 8px; }
-  .editor-page h3 { font-size: 17px; margin: 14px 0 6px; }
-  .editor-page table { font-size: 12px; }
-  .editor-page td, .editor-page th { padding: 6px 8px; }
 }
 
 /* Excel Spreadsheet Grid Display (Bug 11) */
@@ -2391,20 +2365,7 @@ body.df-focus-mode .tab-bar:hover {
   z-index: 900;
 }
 
-@media (max-width: 600px) {
-  .pptx-slide-card {
-    padding: 20px 14px;
-    min-height: 200px;
-    margin: 14px auto;
-  }
-  .pptx-slide-title {
-    font-size: 18px;
-    margin-bottom: 10px;
-  }
-  .pptx-slide-body {
-    font-size: 13.5px;
-  }
-}
+/* Preserve desktop PPT slide dimensions on mobile viewports as well */
 
 /* Screen hidden for print-only watermark replicated node */
 .print-watermark-page,
@@ -2596,6 +2557,8 @@ body.df-focus-mode .tab-bar:hover {
     max-height: none !important;
     border-radius: 0 !important;
     overflow: visible !important;
+    transform: none !important;
+    zoom: 1 !important;
     color: #1a1a1a;
   }
 
@@ -4202,15 +4165,7 @@ body:not([data-mode="empty"]).editor-statusbar-hidden #statusbar {
   }
 }
 
-@media (max-width: 480px) {
-  #editor .pptx-slide-card,
-  body.slide-deck-mode #editor .pptx-slide-card {
-    padding: clamp(8px, 2.8cqw, 14px) clamp(10px, 3.2cqw, 16px) !important;
-    height: calc(100cqw * var(--ppt-slide-h-in, 7.5) / var(--ppt-slide-w-in, 13.333)) !important;
-    min-height: 0 !important;
-    max-height: calc(100cqw * var(--ppt-slide-h-in, 7.5) / var(--ppt-slide-w-in, 13.333)) !important;
-    overflow: hidden !important;
-  }
+@media screen and (max-width: 480px) {
   .slide-plus-menu,
   body.slide-deck-mode .slide-plus-menu {
     top: 30px !important;
@@ -4945,6 +4900,8 @@ tr.excel-page-break-bottom td {
     min-width: 0 !important;
     table-layout: auto !important;
     page-break-inside: auto !important;
+    zoom: 1 !important;
+    transform: none !important;
   }
   body.print-excel-mode .excel-grid-table thead th,
   body.print-excel-mode .excel-grid-table tbody th.excel-row-hdr {
@@ -5350,18 +5307,6 @@ tr.excel-page-break-bottom td {
     z-index: 1000 !important;
   }
 
-  /* Mobile Page Height & Container Styling Consistency (Issue 1) */
-  .editor-page:not(.is-pptx-deck):not(.excel-view-mode) {
-    min-height: max(100%, calc(100vh - 120px)) !important;
-    height: auto !important;
-    background: #ffffff !important;
-    border-radius: 4px !important;
-    box-shadow: 0 4px 24px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(0, 0, 0, 0.08) !important;
-    margin: 0 auto !important;
-    padding: var(--editor-page-padding, 24px 16px) !important;
-    box-sizing: border-box !important;
-  }
-
   /* Increase width (5px) of line of row or column of table for mobile (Issue 2) */
   .editor-page td:not(.excel-grid-table td),
   .editor-page th:not(.excel-grid-table th),
@@ -5592,13 +5537,7 @@ tr.excel-page-break-bottom td {
   padding-bottom: 80px;
 }
 
-@media (max-width: 768px) {
-  #wordpageApp.has-custom-margins .page-body {
-    top: calc(var(--header-h, 26px) + min(var(--docx-margin-top, 2px), 6px)) !important;
-    bottom: calc(var(--footer-h, 26px) + min(var(--docx-margin-bottom, 2px), 6px)) !important;
-    left: clamp(8px, var(--docx-margin-left, 14px), 32px) !important;
-    right: clamp(8px, var(--docx-margin-right, 14px), 32px) !important;
-  }
+@media screen and (max-width: 768px) {
   #wordpageApp .doc-flow table:not(.excel-grid-table) td,
   #wordpageApp .doc-flow table:not(.excel-grid-table) th {
     border-width: 2px !important;
@@ -5607,6 +5546,11 @@ tr.excel-page-break-bottom td {
     border-collapse: collapse !important;
     border-width: 2px !important;
   }
+}
+
+/* Non-destructive Excel Zoom via outer #editorWrap variable (keeps sheet DOM/formulas untouched) */
+#editorWrap[data-excel-zoom] .excel-sheet-viewport > .excel-grid-table {
+  zoom: var(--df-excel-zoom, 1);
 }
 
 

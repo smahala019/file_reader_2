@@ -1,0 +1,26 @@
+1. Mobile Printing Issue:
+the print button not work correctly because it not open the system print if user click again and agian for all document like docx,html,md,[excel or ppt both ask container show after that it not open print dialog]
+so fix this.
+
+2. PowerPoint Document Issues and Improvements
+    a. When a user opens a PowerPoint (PPT) document, the application does not properly display images, shapes, icons, or other embedded elements. The same issue occurs with HTML, TXT, MD, and other document formats. Fix this issue to ensure that all document elements and content are displayed correctly.
+    b. PowerPoint slides do not properly adapt to large-screen layouts. Some content at the bottom of the slides gets cut off or becomes invisible.
+    c. The document rendering does not preserve the original formatting accurately. Text size, font styles, line spacing, colors, highlights, shapes, images, and overall layout are not displayed in their correct formFix this issue to ensure that all documents are displayed in their original format and layout without any distortion.ats. 
+
+3. Mobile Document Layout and Page Display:
+When users open a Word document or other document formats on mobile devices, the document layout breaks into multiple lines, causing incorrect page formatting and making the content difficult to read. However, the same documents display correctly on larger screens. Please fix this issue so that documents maintain their original layout and formatting on mobile devices.
+
+4. Maintain Original Page Dimensions on Mobile:
+On mobile devices, documents should retain the same original page dimensions (width and height) as they appear on larger screens. Do not automatically shrink or resize the page dimensions to fit the mobile screen. Instead, maintain the original page size, layout, and formatting, allowing users to view the document properly by scrolling or zooming.
+ 
+5.When a user opens/import a Word document, some of the content on the left or right side gets cut off. Please fix this issue so that all the document's content is displayed properly without being cropped.
+
+
+**Important instruction for ai model **
+Take refrence from github :github.com/storytold/woedcraft.
+Do not remove any required code, and do not recreate the same functions or functionality repeatedly for different documents.
+Do not merge or remove the functionality of any other documents if they are working properly.
+Do not change any other keyboard functionality for any document unless I specifically ask you  to do so.
+Do not break the functionality of Ctrl+A (Select All), Ctrl+V (Paste) in any document, especially Excel.
+Do not upload or restore any files from Git. Use Git repositories only as references, without modifying or transferring any files. 
+Do not run test on chrome.

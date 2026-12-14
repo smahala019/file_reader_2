@@ -172,12 +172,10 @@
     overflow: hidden;
     z-index: 1;
   }
-  @media (min-width: 769px) {
-    /* When Header is off, start text right near the top of the page (keeps 30mm total vertical margin for exact A4 line count) */
-    #wordpageApp:not(.docx-full-size):not(.hf-header-visible):not(.has-custom-margins) .page-body {
-      top: 6mm;
-      bottom: 24mm;
-    }
+  /* When Header is off, start text right near the top of the page consistently on both desktop and mobile */
+  #wordpageApp:not(.docx-full-size):not(.hf-header-visible):not(.has-custom-margins) .page-body {
+    top: 6mm;
+    bottom: 24mm;
   }
 
   /* The continuous flow container.
@@ -301,14 +299,8 @@
     -webkit-user-select: text;
   }
 
-  /* Mobile Word Editor View — matches real A4 38-39 line capacity and scales with chosen Paper Size */
+  /* Mobile Word Editor View — preserves exact desktop paper dimensions, typography, margins & wrapping while enabling smooth scrolling and zoom */
   @media screen and (max-width: 768px) {
-    #wordpageApp {
-      --page-padding: 14px;
-      --header-h: 26px;
-      --footer-h: 26px;
-      --gap: 12px;
-    }
     #wordpageApp .workspace {
       overflow-x: auto;
       overflow-y: auto;
@@ -320,37 +312,17 @@
       overflow-y: auto !important;
     }
     #wordpageApp .workspace-inner {
-      padding: 10px 8px 24px;
-      gap: 12px;
-      align-items: stretch;
+      min-width: 100%;
+      width: max-content;
+      padding: 12px 10px 28px;
+      gap: var(--gap);
+      align-items: center;
     }
-    #wordpageApp .page {
-      width: 100%;
-      max-width: 100%;
-      height: calc(718px * var(--page-scale-h, 1));
-      border-radius: 4px;
-    }
-    #wordpageApp.docx-full-size .page {
-      height: auto;
-      min-height: calc(100vh - 160px);
-    }
-    #wordpageApp .doc-flow {
-      font-size: 12.5px !important;
-      line-height: 1.32 !important;
-    }
-    #wordpageApp .doc-flow p,
-    #wordpageApp .doc-flow div:not(.doc-page-break):not(.doc-custom-note):not(.doc-interactive-note):not(.onenote-sticky-note):not(.doc-shape-container):not(.doc-chart-container) {
-      margin: 0 0 0.5px 0 !important;
-      min-height: 1.32em !important;
-      line-height: 1.32 !important;
-    }
-    #wordpageApp .doc-flow h1 { font-size: 18pt; margin: 6pt 0 4pt; }
-    #wordpageApp .doc-flow h2 { font-size: 14.5pt; margin: 5pt 0 3pt; }
-    #wordpageApp .doc-flow h3 { font-size: 12pt; margin: 4pt 0 2pt; }
   }
 
   /* Print — full multi-page DOCX output matching exact paper layout & preserving all elements */
   @media print {
+    html.df-printing-docx,
     html:has(body.docx-mode),
     body.docx-mode {
       position: static !important;
@@ -4218,6 +4190,8 @@
             class="fas fa-rotate-right" style="color:#0284c7;"></i> <span>Rotate 90°</span></button>
         <button class="pdf-ctrl-btn" id="pdfQuickInvertBtn" title="Toggle Night / Invert Eye-Care View"><i
             class="fas fa-circle-half-stroke" style="color:#a855f7;"></i> <span>Night Mode</span></button>
+        <button class="pdf-ctrl-btn" id="pdfPrintBtn" title="Print PDF (Ctrl+P)" aria-label="Print PDF"><i
+            class="fas fa-print" style="color:#2563eb;"></i> <span>Print</span></button>
         <div class="tool-sep" style="height:18px;"></div>
         <button class="pdf-ctrl-btn" id="pdfQuickCreateImgBtn" title="Create PDF from Single or Multiple Images"><i
             class="fas fa-file-image" style="color:#ea580c;"></i> <span>Images to PDF</span></button>
@@ -4301,6 +4275,9 @@
     <div class="read-mode-act-divider"></div>
     <button type="button" class="read-mode-act-btn" id="readModeFindBtn" title="Search / Find in Document (Ctrl+F)"><i
         class="fas fa-magnifying-glass" style="color:#0284c7;"></i><span>Find</span></button>
+    <div class="read-mode-act-divider"></div>
+    <button type="button" class="read-mode-act-btn" id="readModePrintBtn" title="Print Document (Ctrl+P)" aria-label="Print Document"><i
+        class="fas fa-print" style="color:#2563eb;"></i><span>Print</span></button>
     <div class="read-mode-act-divider"></div>
     <button type="button" class="exit-reading-mode-btn" id="exitReadingModeBtn" title="Exit Reading Mode (Esc)"><i
         class="fas fa-times"></i><span>Exit</span></button>
@@ -6291,10 +6268,6 @@
   let scrollAnchor = null;
   let activePageIndex = 0;
 
-  const undoStack = [];
-  const redoStack = [];
-  const MAX_UNDO = 100;
-
   /* ================================================================
      CSS VARIABLE MANAGEMENT
      ================================================================ */
@@ -6341,7 +6314,6 @@
     bindDocEvents();
     bindStatusButtons();
     bindKeyboard();
-    pushUndo();
     updateStatus();
     docFlowEl.style.fontFamily = CONFIG.defaultFont;
     docFlowEl.style.fontSize = CONFIG.defaultFontSize+'pt';
@@ -6550,6 +6522,16 @@
     return -1;
   }
 
+  const CARET_VISUAL_SEL = 'img, .doc-shape-container, .doc-chart-container, canvas, hr';
+  function getBlockVisuals(block){
+    if (!block || !block.querySelectorAll) return [];
+    if (block.matches && block.matches('.doc-shape-container, .doc-chart-container')) return [];
+    return Array.from(block.querySelectorAll(CARET_VISUAL_SEL)).filter(el => {
+      const p = el.parentElement;
+      return !p || !p.closest('.doc-shape-container, .doc-chart-container');
+    });
+  }
+
   function posInfo(container, offset){
     const flow = getAncestorFlow(container);
     if (!flow) return null;
@@ -6559,7 +6541,7 @@
       block = flow.children[childIdx];
       if (block && block.nodeType === 1){
         const gIdx = globalBlockIndex(flow, block);
-        return gIdx < 0 ? null : { blockIdx: gIdx, offset: 0, el: block };
+        return gIdx < 0 ? null : { blockIdx: gIdx, offset: 0, visualsBefore: 0, el: block };
       }
     }
     if (!block || block.nodeType !== 1) return null;
@@ -6567,8 +6549,24 @@
     if (gIdx < 0) return null;
     const r = document.createRange();
     r.selectNodeContents(block);
-    try { r.setEnd(container, offset); } catch(e){ return { blockIdx: gIdx, offset: 0, el: block }; }
-    return { blockIdx: gIdx, offset: r.toString().length, el: block };
+    try { r.setEnd(container, offset); } catch(e){ return { blockIdx: gIdx, offset: 0, visualsBefore: 0, el: block }; }
+    let visualsBefore = 0;
+    const visEls = getBlockVisuals(block);
+    if (visEls.length){
+      try {
+        const cmpR = document.createRange();
+        cmpR.setStart(container, offset);
+        cmpR.collapse(true);
+        const elR = document.createRange();
+        for (let vi = 0; vi < visEls.length; vi++){
+          elR.setStartAfter(visEls[vi]);
+          elR.collapse(true);
+          if (elR.compareBoundaryPoints(Range.START_TO_START, cmpR) <= 0) visualsBefore++;
+          else break;
+        }
+      } catch(_){}
+    }
+    return { blockIdx: gIdx, offset: r.toString().length, visualsBefore, el: block };
   }
 
   function saveCaretContext(){
@@ -6580,15 +6578,15 @@
       const e = posInfo(range.endContainer, range.endOffset);
       if (s && e){
         savedSel = { collapsed:false, start:s, end:e };
-        selStartRef = { el: s.el, offset: s.offset };
-        selEndRef = { el: e.el, offset: e.offset };
+        selStartRef = { el: s.el, offset: s.offset, visualsBefore: s.visualsBefore || 0 };
+        selEndRef = { el: e.el, offset: e.offset, visualsBefore: e.visualsBefore || 0 };
       }
       return;
     }
     const info = posInfo(range.startContainer, range.startOffset);
     if (info){
-      savedSel = { collapsed:true, blockIdx: info.blockIdx, offset: info.offset };
-      caretRef = { el: info.el, offset: info.offset };
+      savedSel = { collapsed:true, blockIdx: info.blockIdx, offset: info.offset, visualsBefore: info.visualsBefore || 0 };
+      caretRef = { el: info.el, offset: info.offset, visualsBefore: info.visualsBefore || 0 };
     }
   }
 
@@ -6604,15 +6602,38 @@
     return null;
   }
 
-  function setCaretOffsetInBlock(block, offset){
+  function setCaretOffsetInBlock(block, offset, visualsBefore = 0){
     const pos = textPosInBlock(block, offset);
+    const visEls = visualsBefore > 0 ? getBlockVisuals(block) : [];
+    const targetVisual = (visualsBefore > 0 && visEls.length) ? visEls[Math.min(visualsBefore, visEls.length) - 1] : null;
     try {
       const range = document.createRange();
-      if (pos){
-        range.setStart(pos.node, pos.offset);
+      if (targetVisual){
+        let usePos = false;
+        if (pos && offset > 0){
+          try {
+            const pR = document.createRange();
+            pR.setStart(pos.node, pos.offset);
+            pR.collapse(true);
+            const vR = document.createRange();
+            vR.setStartAfter(targetVisual);
+            vR.collapse(true);
+            usePos = pR.compareBoundaryPoints(Range.START_TO_START, vR) > 0;
+          } catch(_){}
+        }
+        if (usePos){
+          range.setStart(pos.node, pos.offset);
+        } else {
+          range.setStartAfter(targetVisual);
+        }
+      } else if (pos){
+        if (offset === 0 && getBlockVisuals(block).length > 0){
+          range.selectNodeContents(block);
+        } else {
+          range.setStart(pos.node, pos.offset);
+        }
       } else {
         range.selectNodeContents(block);
-        range.collapse(true);
       }
       range.collapse(true);
       const sel = window.getSelection();
@@ -6640,7 +6661,7 @@
     if (!savedSel) return;
     if (savedSel.collapsed && savedSel.blockIdx != null){
       const b = blocks[Math.min(savedSel.blockIdx, blocks.length - 1)];
-      if (b) setCaretOffsetInBlock(b, savedSel.offset);
+      if (b) setCaretOffsetInBlock(b, savedSel.offset, savedSel.visualsBefore || 0);
     } else if (savedSel.start && savedSel.end){
       const sb = blocks[Math.min(savedSel.start.blockIdx, blocks.length - 1)];
       const eb = blocks[Math.min(savedSel.end.blockIdx, blocks.length - 1)];
@@ -6671,18 +6692,22 @@
     const remPart = splitResult.remainingPart;
     if (fitPart && remPart){
       const fitLen = fitPart.textContent.length;
-      if (ref.offset <= fitLen){
+      const fitVis = getBlockVisuals(fitPart).length;
+      if (ref.offset <= fitLen && (ref.offset > 0 || (ref.visualsBefore || 0) <= fitVis)){
         ref.el = fitPart;
         ref.offset = Math.min(ref.offset, fitLen);
+        ref.visualsBefore = Math.min(ref.visualsBefore || 0, fitVis);
       } else {
         ref.el = remPart;
         const splitAt = (splitResult.splitAt != null) ? splitResult.splitAt : fitLen;
         const off = ref.offset - splitAt;
         ref.offset = Math.max(0, Math.min(off, remPart.textContent.length));
+        ref.visualsBefore = Math.max(0, (ref.visualsBefore || 0) - fitVis);
       }
     } else if (fitPart && !remPart){
       ref.el = fitPart;
       ref.offset = Math.min(ref.offset, fitPart.textContent.length);
+      ref.visualsBefore = Math.min(ref.visualsBefore || 0, getBlockVisuals(fitPart).length);
     } else if (!fitPart && remPart){
       ref.el = remPart; // whole content continues — coordinates unchanged
     }
@@ -6744,6 +6769,12 @@
     return body ? body.clientHeight : 0;
   }
 
+  function getActiveZoomScale(){
+    const inner = document.getElementById('workspaceInner');
+    const pct = (inner && inner._docZoomPct) ? inner._docZoomPct : 100;
+    return Math.max(0.25, pct / 100);
+  }
+
   function collectAllBlocks(){
     const blocks = [];
     pageEls.forEach(pg=>{
@@ -6769,7 +6800,9 @@
       const flow = pg.querySelector('.doc-flow');
       if (!body || !flow) continue;
 
+      const zScale = getActiveZoomScale();
       const bodyRect = body.getBoundingClientRect();
+      const bodyBottomLogical = bodyRect.top + (bodyHPx * zScale);
       const kids = Array.from(flow.children).filter(el => el.tagName !== 'BR');
       if (kids.length){
         const breakBeforeEnd = kids.some((k, kIdx) => k.classList && k.classList.contains('doc-page-break') && kIdx < kids.length - 1);
@@ -6777,7 +6810,7 @@
         const lastEl = kids[kids.length - 1];
         const lastRect = lastEl.getBoundingClientRect();
         const lastMb = parseFloat(getComputedStyle(lastEl).marginBottom) || 0;
-        if ((lastRect.bottom + lastMb) > (bodyRect.bottom + 1.5)){
+        if (((lastRect.bottom - bodyRect.top) / zScale + lastMb) > (bodyHPx + 1.5)){
           return true;
         }
       }
@@ -6789,13 +6822,16 @@
           const hasPageBreak = kids.some(k => k.classList && k.classList.contains('doc-page-break'));
           const minP = nextFirst.dataset && nextFirst.dataset.pageStart ? (parseInt(nextFirst.dataset.pageStart, 10) || 0) : 0;
           if (!hasPageBreak && minP <= i){
-            const curBottom = kids.length
-              ? (kids[kids.length - 1].getBoundingClientRect().bottom + (parseFloat(getComputedStyle(kids[kids.length - 1]).marginBottom) || 0))
-              : bodyRect.top;
-            const avail = bodyRect.bottom - curBottom;
+            const curBottomLogical = kids.length
+              ? ((kids[kids.length - 1].getBoundingClientRect().bottom - bodyRect.top) / zScale)
+              : 0;
+            const curMb = kids.length ? (parseFloat(getComputedStyle(kids[kids.length - 1]).marginBottom) || 0) : 0;
+            const avail = bodyHPx - curBottomLogical;
             const nextRect = nextFirst.getBoundingClientRect();
             const nextCs = getComputedStyle(nextFirst);
-            const nextH = nextRect.height + (parseFloat(nextCs.marginTop) || 0) + (parseFloat(nextCs.marginBottom) || 0);
+            const nextMt = parseFloat(nextCs.marginTop) || 0;
+            const netNextMt = curMb > 0 ? Math.max(0, nextMt - curMb) : nextMt;
+            const nextH = (nextRect.height / zScale) + netNextMt + (parseFloat(nextCs.marginBottom) || 0);
             if (nextH > 0 && ((avail + 1) >= nextH || (avail >= 26 && isSplittableBlock(nextFirst)))){
               return true;
             }
@@ -6835,9 +6871,9 @@
       const prevCaretPageIdx = (caretRef && caretRef.el) ? pageIndexOfEl(caretRef.el) : activePageIndex;
 
       // Working copies — these are remapped when blocks get split
-      const wCaret = caretRef   ? { el: caretRef.el,   offset: caretRef.offset }   : null;
-      const wStart = selStartRef? { el: selStartRef.el,offset: selStartRef.offset }: null;
-      const wEnd   = selEndRef  ? { el: selEndRef.el,  offset: selEndRef.offset }  : null;
+      const wCaret = caretRef   ? { el: caretRef.el,   offset: caretRef.offset,   visualsBefore: caretRef.visualsBefore || 0 }   : null;
+      const wStart = selStartRef? { el: selStartRef.el,offset: selStartRef.offset, visualsBefore: selStartRef.visualsBefore || 0 }: null;
+      const wEnd   = selEndRef  ? { el: selEndRef.el,  offset: selEndRef.offset,  visualsBefore: selEndRef.visualsBefore || 0 }  : null;
 
       // Safety: wrap stray text nodes directly inside a flow, hoist nested .doc-page-break, flatten nested <p> & pasted block-wrapper <div>s
       const isWidgetNode = (el) => el && el.classList && (
@@ -6889,14 +6925,15 @@
       });
 
       // Pre-measure ALL connected blocks in ONE batched layout read before detaching any DOM nodes (eliminates O(N^2) reflow freeze)
+      const zScale = getActiveZoomScale();
       const allBlocks = collectAllBlocks();
-      const preMeasuredH = new WeakMap();
+      const preMeasuredBox = new WeakMap();
       let seenPageBreak = false;
       for (let i = 0; i < allBlocks.length; i++){
         const b = allBlocks[i];
         const isAbsFloat = b.style?.position === 'absolute' || ['behind', 'front', 'free'].includes(b.dataset?.wrap || '');
         if (isAbsFloat) {
-          preMeasuredH.set(b, 0);
+          preMeasuredBox.set(b, { core: 0, mt: 0, mb: 0 });
           continue;
         }
         if (b.dataset && b.dataset.pageStart) {
@@ -6910,7 +6947,11 @@
           const r = b.getBoundingClientRect();
           if (r.height > 0){
             const cs = getComputedStyle(b);
-            preMeasuredH.set(b, r.height + (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0));
+            preMeasuredBox.set(b, {
+              core: r.height / zScale,
+              mt: parseFloat(cs.marginTop) || 0,
+              mb: parseFloat(cs.marginBottom) || 0
+            });
           }
         }
       }
@@ -6921,6 +6962,7 @@
       let blockIdx = 0;
       let currentPageIdx = 0;
       let usedH = 0;
+      let prevMb = 0;
       let currentPageFlow = pageEls[0].querySelector('.doc-flow');
       let currentFrag = document.createDocumentFragment();
       const flushPageFrag = () => {
@@ -6944,6 +6986,7 @@
           ensurePage(currentPageIdx);
           currentPageFlow = pageEls[currentPageIdx].querySelector('.doc-flow');
           usedH = 0;
+          prevMb = 0;
           blockIdx++;
           continue;
         }
@@ -6954,15 +6997,18 @@
           ensurePage(currentPageIdx);
           currentPageFlow = pageEls[currentPageIdx].querySelector('.doc-flow');
           usedH = 0;
+          prevMb = 0;
         }
-        let blockH = preMeasuredH.get(block);
+        let box = preMeasuredBox.get(block);
         const isAbsFloating = block.style?.position === 'absolute' || ['behind', 'front', 'free'].includes(block.dataset?.wrap || '');
         if (isAbsFloating) {
-          blockH = 0;
-        } else if (blockH === undefined){
+          box = { core: 0, mt: 0, mb: 0 };
+        } else if (!box){
           flushPageFrag();
-          blockH = measureBlockHeight(block, pageEls[currentPageIdx]);
+          box = measureBlockBox(block, pageEls[currentPageIdx]);
         }
+        const netMt = prevMb > 0 ? Math.max(0, box.mt - prevMb) : box.mt;
+        const blockH = box.core + netMt + box.mb;
 
         if (usedH + blockH > bodyHPx + 1){
           flushPageFrag();
@@ -6976,12 +7022,15 @@
 
             if (splitResult.fitPart){
               currentPageFlow.appendChild(splitResult.fitPart);
-              usedH += measureBlockHeight(splitResult.fitPart, pageEls[currentPageIdx]);
+              const fitBox = measureBlockBox(splitResult.fitPart, pageEls[currentPageIdx]);
+              usedH += fitBox.core + (prevMb > 0 ? Math.max(0, fitBox.mt - prevMb) : fitBox.mt) + fitBox.mb;
+              prevMb = fitBox.mb;
               if (splitResult.remainingPart){
                 currentPageIdx++;
                 ensurePage(currentPageIdx);
                 currentPageFlow = pageEls[currentPageIdx].querySelector('.doc-flow');
                 usedH = 0;
+                prevMb = 0;
                 allBlocks.splice(blockIdx, 1, splitResult.remainingPart);
                 continue;
               }
@@ -6993,6 +7042,7 @@
               ensurePage(currentPageIdx);
               currentPageFlow = pageEls[currentPageIdx].querySelector('.doc-flow');
               usedH = 0;
+              prevMb = 0;
               if (splitResult.remainingPart && splitResult.remainingPart !== block){
                 allBlocks.splice(blockIdx, 1, splitResult.remainingPart);
               }
@@ -7000,7 +7050,8 @@
             }
             // Empty page and block couldn't fit cleanly — place to avoid infinite loop
             currentPageFlow.appendChild(block);
-            usedH += blockH;
+            usedH += box.core + box.mt + box.mb;
+            prevMb = box.mb;
             blockIdx++;
             continue;
           }
@@ -7010,17 +7061,21 @@
             ensurePage(currentPageIdx);
             currentPageFlow = pageEls[currentPageIdx].querySelector('.doc-flow');
             usedH = 0;
+            prevMb = 0;
             currentFrag.appendChild(block);
-            usedH += blockH;
+            usedH += box.core + box.mt + box.mb;
+            prevMb = box.mb;
             blockIdx++;
           } else {
             currentFrag.appendChild(block);
             usedH += blockH;
+            prevMb = box.mb;
             blockIdx++;
           }
         } else {
           currentFrag.appendChild(block);
           usedH += blockH;
+          prevMb = box.mb;
           blockIdx++;
         }
       }
@@ -7044,7 +7099,7 @@
       // index-based fallback second.
       let restored = false;
       if (wCaret && wCaret.el && wCaret.el.isConnected && isInFlow(wCaret.el)){
-        setCaretOffsetInBlock(wCaret.el, wCaret.offset);
+        setCaretOffsetInBlock(wCaret.el, wCaret.offset, wCaret.visualsBefore || 0);
         activePageIndex = pageIndexOfEl(wCaret.el);
         restored = true;
       } else if (wStart && wEnd && wStart.el && wEnd.el &&
@@ -7080,7 +7135,7 @@
     }
   }
 
-  function measureBlockHeight(block, pageEl){
+  function measureBlockBox(block, pageEl){
     const flow = pageEl.querySelector('.doc-flow');
     const wasInDOM = block.parentNode === flow;
 
@@ -7089,16 +7144,22 @@
     }
     void block.offsetHeight;
 
+    const zScale = getActiveZoomScale();
     const rect = block.getBoundingClientRect();
     const cs = getComputedStyle(block);
     const mt = parseFloat(cs.marginTop) || 0;
     const mb = parseFloat(cs.marginBottom) || 0;
-    const h = rect.height + mt + mb;
+    const core = rect.height / zScale;
 
     if (!wasInDOM){
       flow.removeChild(block);
     }
-    return h;
+    return { core, mt, mb };
+  }
+
+  function measureBlockHeight(block, pageEl){
+    const box = measureBlockBox(block, pageEl);
+    return box.core + box.mt + box.mb;
   }
 
   function ensurePage(idx){
@@ -7171,11 +7232,12 @@
     probeTbl.appendChild(probeBody);
     flow.appendChild(probeTbl);
 
+    const zScale = getActiveZoomScale();
     let fitRows = 0;
     for (let i = 0; i < rows.length; i++){
       probeBody.appendChild(rows[i].cloneNode(true));
       void probeTbl.offsetHeight;
-      const h = probeTbl.getBoundingClientRect().height;
+      const h = probeTbl.getBoundingClientRect().height / zScale;
       if (h <= availH){
         fitRows++;
       } else {
@@ -7219,17 +7281,18 @@
       let fitCount = 0;
       let partialResult = null;
 
+      const zScale = getActiveZoomScale();
       for (let i = 0; i < items.length; i++){
         const cloneLi = items[i].cloneNode(true);
         probeList.appendChild(cloneLi);
         void probeList.offsetHeight;
         const cs = getComputedStyle(probeList);
-        const h = probeList.getBoundingClientRect().height + (parseFloat(cs.marginTop)||0) + (parseFloat(cs.marginBottom)||0);
+        const h = (probeList.getBoundingClientRect().height / zScale) + (parseFloat(cs.marginTop)||0) + (parseFloat(cs.marginBottom)||0);
         if (h <= availH){
           fitCount++;
         } else {
           probeList.removeChild(cloneLi);
-          const curH = fitCount ? (probeList.getBoundingClientRect().height + (parseFloat(cs.marginTop)||0) + (parseFloat(cs.marginBottom)||0)) : 0;
+          const curH = fitCount ? ((probeList.getBoundingClientRect().height / zScale) + (parseFloat(cs.marginTop)||0) + (parseFloat(cs.marginBottom)||0)) : 0;
           const remAvail = availH - curH;
           if (remAvail >= 24 && items[i].textContent.trim().length > 0){
             flow.removeChild(probeList);
@@ -7317,6 +7380,7 @@
       flow.removeChild(block);
       flow.appendChild(probe);
 
+      const zScale = getActiveZoomScale();
       let lo = 0, hi = pts.length - 1;
       let bestIdx = -1;
       while (lo <= hi){
@@ -7332,7 +7396,7 @@
         probe.innerHTML = '';
         probe.appendChild(r.cloneContents());
         void probe.offsetHeight;
-        const h = probe.getBoundingClientRect().height + mbBlock;
+        const h = (probe.getBoundingClientRect().height / zScale) + mbBlock;
         if (h <= availH){
           bestIdx = mid;
           lo = mid + 1;
@@ -7406,6 +7470,7 @@
       return { fitPart: null, remainingPart: null };
     }
 
+    const zScale = getActiveZoomScale();
     let lo = 0, hi = fullText.length;
     let bestFit = 0;
     const origHTML = block.innerHTML;
@@ -7414,7 +7479,7 @@
       const mid = Math.floor((lo + hi) / 2);
       block.textContent = fullText.substring(0, mid);
       void block.offsetHeight;
-      const h = block.getBoundingClientRect().height + (parseFloat(getComputedStyle(block).marginBottom)||0);
+      const h = (block.getBoundingClientRect().height / zScale) + (parseFloat(getComputedStyle(block).marginBottom)||0);
       if (h <= availH){
         bestFit = mid;
         lo = mid;
@@ -7426,7 +7491,7 @@
     if (bestFit === 0){
       block.textContent = fullText.substring(0, Math.min(20, fullText.length));
       void block.offsetHeight;
-      const h = block.getBoundingClientRect().height + (parseFloat(getComputedStyle(block).marginBottom)||0);
+      const h = (block.getBoundingClientRect().height / zScale) + (parseFloat(getComputedStyle(block).marginBottom)||0);
       if (h <= availH + 2){
         bestFit = Math.min(20, fullText.length);
       }
@@ -7499,7 +7564,7 @@
     updateAllPageNumbers();
     updateEmptyState(pageEls[0]?.querySelector('.doc-flow'));
     updateStatus();
-    pushUndo();
+    pushUndo(true);
     notifyDocFlow();
     schedulePaginate();
   }
@@ -7531,11 +7596,7 @@
           if (e && e.preventDefault) e.preventDefault();
           if (e && e.stopPropagation) e.stopPropagation();
 
-          const stateBefore = captureDocState();
-          if (undoStack.length === 0 || undoStack[undoStack.length - 1].html !== stateBefore.html){
-            undoStack.push(stateBefore);
-            if (undoStack.length > MAX_UNDO) undoStack.shift();
-          }
+          pushUndo(true);
 
           if (sIdx === eIdx){
             range.deleteContents();
@@ -7606,7 +7667,7 @@
           schedulePaginate(true);
           updateWordCount();
           updateCaretInfo();
-          pushUndo();
+          pushUndo(true);
           notifyDocFlow();
           return true;
         }
@@ -8116,8 +8177,24 @@
     ws.addEventListener('scroll', updatePageIndicator);
   }
 
+  let _docUserEditedSinceLoad = false;
+  let _docxEditSeqKind = '';
+  let _docxBatchChars = 0;
+  let _docxLastEditAt = 0;
+  let _docxInDeleteSeq = false;
+  let _docxDeleteSeqTimer = null;
+
+  function flushDocxPendingEdit(force = true) {
+    if (_docxBatchChars > 0 || _docxInDeleteSeq) {
+      _docxBatchChars = 0;
+      _docxEditSeqKind = '';
+      if (force) pushUndo(true);
+    }
+  }
+
   function onDocInput(e){
     if (isReadOnlyDocx()) return;
+    _docUserEditedSinceLoad = true;
     const target = e.target;
     if (target.classList && target.classList.contains('hf-area')){
       syncHeaderFooter();
@@ -8131,6 +8208,54 @@
     schedulePaginate();
     updateWordCount();
     notifyDocFlow();
+
+    const it = e.inputType || '';
+    if (it === 'historyUndo' || it === 'historyRedo') return;
+    const rawData = typeof e.data === 'string' ? e.data : '';
+    const now = Date.now();
+    const isDelete = it.startsWith('delete');
+    const isImmediateAction =
+      it === 'insertParagraph' ||
+      it === 'insertLineBreak' ||
+      it === 'insertFromPaste' ||
+      it === 'insertFromDrop' ||
+      it === 'insertReplacementText' ||
+      it === 'deleteByCut' ||
+      it === 'deleteWordBackward' ||
+      it === 'deleteWordForward' ||
+      it === 'deleteSoftLineBackward' ||
+      it === 'deleteSoftLineForward' ||
+      it.startsWith('format') ||
+      /[\s.,!?;:\n\r]$/.test(rawData) ||
+      (rawData.length > 1 && /[\s.,!?;:\n\r]/.test(rawData));
+
+    if (isImmediateAction) {
+      _docxBatchChars = 0;
+      _docxEditSeqKind = '';
+      _docxLastEditAt = now;
+      pushUndo(true);
+    } else if (isDelete) {
+      _docxEditSeqKind = 'delete';
+      _docxBatchChars++;
+      _docxLastEditAt = now;
+      if (_docxBatchChars >= 5) {
+        _docxBatchChars = 0;
+        pushUndo(true);
+      } else {
+        pushUndo(false);
+      }
+    } else {
+      _docxEditSeqKind = 'insert';
+      _docxBatchChars += Math.max(1, rawData.length);
+      if (_docxBatchChars >= 8 || (_docxLastEditAt && now - _docxLastEditAt > 900)) {
+        _docxBatchChars = 0;
+        _docxLastEditAt = now;
+        pushUndo(true);
+      } else {
+        _docxLastEditAt = now;
+        pushUndo(false);
+      }
+    }
   }
 
   function updateEmptyState(flow){
@@ -8160,6 +8285,48 @@
     }
     const flow = e.target?.closest ? e.target.closest('.doc-flow') : null;
     if (!flow || !isDocxMode()) return;
+
+    if (e.inputType === 'historyUndo'){
+      e.preventDefault();
+      e.stopPropagation();
+      doUndo();
+      return;
+    }
+    if (e.inputType === 'historyRedo'){
+      e.preventDefault();
+      e.stopPropagation();
+      doRedo();
+      return;
+    }
+
+    _docUserEditedSinceLoad = true;
+    const it = e.inputType || '';
+    const nextKind = it.startsWith('delete') ? 'delete' : (it.startsWith('format') ? 'format' : 'insert');
+    if (_docxEditSeqKind && _docxEditSeqKind !== nextKind && _docxBatchChars > 0) {
+      flushDocxPendingEdit(true);
+    }
+    if (nextKind === 'delete' || nextKind === 'format' || it === 'insertFromPaste' || it === 'insertFromDrop' || it === 'insertReplacementText') {
+      if (nextKind === 'delete') {
+        if (!_docxInDeleteSeq) {
+          pushUndo(true);
+          _docxInDeleteSeq = true;
+        }
+        clearTimeout(_docxDeleteSeqTimer);
+        _docxDeleteSeqTimer = setTimeout(() => {
+          _docxInDeleteSeq = false;
+          if (_docxBatchChars > 0) {
+            _docxBatchChars = 0;
+            pushUndo(true);
+          }
+        }, 420);
+      } else {
+        pushUndo(true);
+      }
+    } else if (_docxBatchChars === 0) {
+      // Ensure pre-typing clean state exists before the first character of a new typing burst
+      pushUndo(true);
+    }
+
     if (e.inputType === 'deleteContentBackward'){
       handleDocDeleteOrBackspace('backspace', flow, e);
     } else if (e.inputType === 'deleteContentForward'){
@@ -8423,6 +8590,8 @@
 
     if (e.key === 'Enter' && !e.shiftKey){
       e.preventDefault();
+      _docUserEditedSinceLoad = true;
+      pushUndo(true);
       const wpEl = document.getElementById('wordpageApp');
       let inheritPt = wpEl?.dataset?.docxFontPt || '';
       const selBefore = window.getSelection();
@@ -8459,6 +8628,9 @@
       }
       updateCaretInfo();
       schedulePaginate();
+      _docxBatchChars = 0;
+      _docxEditSeqKind = '';
+      pushUndo(true);
       return;
     }
 
@@ -8475,20 +8647,26 @@
           return;
         }
       }
-      if (e.key === 'z' && !e.shiftKey){
+      if (ck === 'z' && !e.shiftKey && !e.altKey){
         e.preventDefault();
+        e.stopPropagation();
         doUndo();
         return;
       }
-      if (e.key === 'z' && e.shiftKey || e.key === 'y'){
+      if ((ck === 'z' && e.shiftKey) || (ck === 'y' && !e.shiftKey && !e.altKey)){
         e.preventDefault();
+        e.stopPropagation();
         doRedo();
         return;
       }
     }
 
-    // Do not trigger repagination on arrow/navigation/modifier keys
-    if (e.key && (e.key.startsWith('Arrow') || ['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Tab', 'Escape', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key))){
+    // Commit any active typing burst cleanly when navigating away with cursor keys
+    if (e.key && (e.key.startsWith('Arrow') || ['Home', 'End', 'PageUp', 'PageDown'].includes(e.key))){
+      flushDocxPendingEdit(true);
+      return;
+    }
+    if (e.key && ['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Tab', 'Escape'].includes(e.key)){
       return;
     }
   }
@@ -8528,7 +8706,9 @@
     e.stopPropagation();
 
     const finishDocPaste = (resolvedHtml) => {
-      pushUndo();
+      _docUserEditedSinceLoad = true;
+      flushDocxPendingEdit(true);
+      pushUndo(true);
       if (window.DocFlow?.sanitizePastedHtml){
         const sanitized = window.DocFlow.sanitizePastedHtml(resolvedHtml, text, { mode: 'docx', target: flowTarget });
         if (sanitized.kind === 'text'){
@@ -8565,6 +8745,9 @@
       window.DocFlow?.ImageManager?.refreshElementListeners?.();
       updateWordCount();
       notifyDocFlow();
+      _docxBatchChars = 0;
+      _docxEditSeqKind = '';
+      pushUndo(true);
     };
 
     const hasLocalFileImgs = !!(html && /(file:\/\/|<v:imagedata|<img[^>]+src=["']\s*file:)/i.test(html));
@@ -8634,6 +8817,7 @@
   }
 
   function onDocClick(e){
+    flushDocxPendingEdit(true);
     const target = e.target;
     if (target.classList && target.classList.contains('hf-area')){
       if (isReadOnlyDocx()) return;
@@ -8782,59 +8966,61 @@
   }
 
   /* ================================================================
-     UNDO / REDO (Ctrl+Z / Ctrl+Y)
+     UNDO / REDO (Unified with window.DocFlow.Editor Universal Stack)
      ================================================================ */
-  let undoTimer = null;
-  function pushUndo(){
-    if (undoTimer) clearTimeout(undoTimer);
-    undoTimer = setTimeout(()=>{
-      const state = captureDocState();
-      if (undoStack.length === 0 || undoStack[undoStack.length-1].html !== state.html){
-        undoStack.push(state);
-        if (undoStack.length > MAX_UNDO) undoStack.shift();
-        redoStack.length = 0;
-      }
-    }, 450);
+  function pushUndo(immediate = false){
+    const ed = window.DocFlow?.Editor;
+    if (!ed) return;
+    if (immediate) ed.saveSnapshot?.();
+    else ed.debouncedSnapshot?.(350);
   }
 
-  function captureDocState(){
+  function captureCaretState(){
     saveCaretContext();
-    return {
-      html: getContentHtml(),
-      caret: savedSel ? Object.assign({}, savedSel) : null
-    };
+    return savedSel ? Object.assign({}, savedSel) : null;
   }
 
   function doUndo(){
-    if (undoStack.length === 0) return;
-    const current = captureDocState();
-    redoStack.push(current);
-    const state = undoStack.pop();
-    restoreDocState(state);
-    notifyDocFlow();
+    _docxBatchChars = 0;
+    _docxEditSeqKind = '';
+    _docxInDeleteSeq = false;
+    clearTimeout(_docxDeleteSeqTimer);
+    return !!(window.DocFlow?.Editor?.undo?.());
   }
 
   function doRedo(){
-    if (redoStack.length === 0) return;
-    const current = captureDocState();
-    undoStack.push(current);
-    const state = redoStack.pop();
-    restoreDocState(state);
-    notifyDocFlow();
+    _docxBatchChars = 0;
+    _docxEditSeqKind = '';
+    _docxInDeleteSeq = false;
+    clearTimeout(_docxDeleteSeqTimer);
+    return !!(window.DocFlow?.Editor?.redo?.());
   }
 
-  function restoreDocState(state){
+  function restoreDocHtmlState(html, caret){
+    if (!isDocEditorInitialized) init();
+    _docUserEditedSinceLoad = true;
+    _docxBatchChars = 0;
+    _docxEditSeqKind = '';
+    _docxInDeleteSeq = false;
+    clearTimeout(_docxDeleteSeqTimer);
     pageEls.forEach(pg=>{
       const flow = pg.querySelector('.doc-flow');
-      flow.innerHTML = '';
+      if (flow) flow.innerHTML = '';
     });
-    docFlowEl = pageEls[0].querySelector('.doc-flow');
-    docFlowEl.innerHTML = state.html;
-    if (!docFlowEl.children.length){
-      docFlowEl.innerHTML = '<p><br></p>';
+    docFlowEl = pageEls[0]?.querySelector('.doc-flow') || null;
+    if (docFlowEl){
+      docFlowEl.innerHTML = (html && html.trim()) ? html : '<p><br></p>';
     }
-    savedSel = state.caret;
-    schedulePaginate(true);
+    savedSel = caret ? Object.assign({}, caret) : null;
+    paginate(true);
+    window.DocFlow?.ImageManager?.refreshElementListeners?.();
+    updateEmptyState(pageEls[0]?.querySelector('.doc-flow'));
+    updateWordCount();
+    updateStatus();
+    const activeFlowNow = pageEls[activePageIndex]?.querySelector('.doc-flow') || docFlowEl;
+    if (activeFlowNow && !window.DocFlow?.Editor?.isMobileView?.() && document.activeElement !== activeFlowNow) {
+      try { activeFlowNow.focus({ preventScroll: true }); } catch(_) {}
+    }
   }
 
   /* ================================================================
@@ -8937,11 +9123,13 @@
 
   function loadContent(html, settings){
     hasExternalDocLoad = true;
+    _docUserEditedSinceLoad = false;
+    _docxEditSeqKind = '';
+    _docxBatchChars = 0;
+    _docxInDeleteSeq = false;
+    clearTimeout(_docxDeleteSeqTimer);
     if (!isDocEditorInitialized) init();
     if (paginateTimer){ clearTimeout(paginateTimer); paginateTimer = null; }
-    if (undoTimer){ clearTimeout(undoTimer); undoTimer = null; }
-    undoStack.length = 0;
-    redoStack.length = 0;
     savedSel = null; caretRef = null; selStartRef = null; selEndRef = null; scrollAnchor = null;
     activePageIndex = 0;
     currentLayoutMeta = { marginsPx: null, hasExactMargins: false, hasImportedDefaults: false, defaultParaAfterPt: null };
@@ -9010,6 +9198,9 @@
       docFlowEl.appendChild(p);
     }
     window.DocFlow?.ImageManager?.refreshElementListeners?.();
+    if (document.body.classList.contains('docx-mode')) {
+      window.DocFlow?.Editor?.resetHistoryForTab?.(getContentHtml());
+    }
 
     setupHeaderFooter();
     if (headerSource) headerSource.innerHTML = (settings && settings.header) ? settings.header : '';
@@ -9032,7 +9223,9 @@
       window.DocFlow?.ImageManager?.refreshElementListeners?.();
       updateEmptyState(docFlowEl);
       updateStatus();
-      undoStack.push(captureDocState());
+      if (!_docUserEditedSinceLoad) {
+        window.DocFlow?.Editor?.resetHistoryForTab?.(getContentHtml());
+      }
       if (docFlowEl){
         try { docFlowEl.focus({ preventScroll: true }); } catch(_){ try { docFlowEl.focus(); } catch(__){} }
       }
@@ -9082,7 +9275,9 @@
     getSettings: getSettings,
     undo: doUndo,
     redo: doRedo,
-    pushUndo: ()=>{ try { pushUndo(); } catch(_){} },
+    pushUndo: (immediate)=>{ try { pushUndo(immediate); } catch(_){} },
+    captureCaretState: captureCaretState,
+    restoreDocHtmlState: restoreDocHtmlState,
     focus: ()=>{
       if (isReadOnlyDocx()) return;
       const sel = window.getSelection();
@@ -9262,13 +9457,60 @@
       const wp = document.getElementById('wordpageApp');
       if (wp) wp.classList.toggle('dir-rtl', !!isRtl);
     },
-    setZoom: (pct)=>{
+    setZoom: (pct, opts = {})=>{
       const wp = document.getElementById('wordpageApp');
       const ws = document.getElementById('workspace');
       const inner = document.getElementById('workspaceInner');
       if (!inner) return;
       const clamped = Math.max(50, Math.min(300, Math.round(Number(pct) || 100)));
+      const prevScale = (inner._docZoomPct || 100) / 100;
       const scale = clamped / 100;
+
+      // Capture focal point in viewport BEFORE updating transform
+      let focusViewX = (opts && typeof opts.focalX === 'number') ? opts.focalX : null;
+      let focusViewY = (opts && typeof opts.focalY === 'number') ? opts.focalY : null;
+      const wsRect = ws ? ws.getBoundingClientRect() : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight, bottom: window.innerHeight, right: window.innerWidth };
+      if (focusViewX === null || focusViewY === null) {
+        let targetRect = null;
+        try {
+          const sel = window.getSelection();
+          if (sel && sel.rangeCount > 0 && inner.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+            const r0 = sel.getRangeAt(0).getBoundingClientRect();
+            if (r0 && (r0.height > 0 || r0.width > 0) && r0.bottom >= wsRect.top && r0.top <= wsRect.bottom) {
+              targetRect = r0;
+            }
+          }
+        } catch (_) {}
+        if (!targetRect) {
+          const selVis = inner.querySelector('.df-selected-img, .df-selected-shape');
+          if (selVis) {
+            const vr = selVis.getBoundingClientRect();
+            if (vr.bottom >= wsRect.top && vr.top <= wsRect.bottom) targetRect = vr;
+          }
+        }
+        if (!targetRect) {
+          const actPg = (typeof opts?.targetPage === 'number' ? pageEls[opts.targetPage] : null) || pageEls[activePageIndex] || pageEls[0];
+          if (actPg) {
+            const pr = actPg.getBoundingClientRect();
+            const visTop = Math.max(wsRect.top, pr.top);
+            const visBot = Math.min(wsRect.bottom, pr.bottom);
+            if (visBot > visTop) {
+              focusViewX = pr.left + pr.width / 2;
+              focusViewY = (visTop + visBot) / 2;
+            }
+          }
+        } else {
+          focusViewX = targetRect.left + targetRect.width / 2;
+          focusViewY = targetRect.top + targetRect.height / 2;
+        }
+        if (focusViewX === null) focusViewX = wsRect.left + wsRect.width / 2;
+        if (focusViewY === null) focusViewY = wsRect.top + wsRect.height * 0.4;
+      }
+
+      const prevRect = inner.getBoundingClientRect();
+      const docX = prevScale > 0 ? (focusViewX - prevRect.left) / prevScale : 0;
+      const docY = prevScale > 0 ? (focusViewY - prevRect.top) / prevScale : 0;
+
       inner._docZoomPct = clamped;
       if (wp) wp.classList.toggle('docx-zoomed', clamped !== 100);
       if (clamped === 100) {
@@ -9277,16 +9519,29 @@
         inner.style.marginBottom = '';
         inner.style.marginRight = '';
         inner.style.width = '';
-        return;
+      } else {
+        const wsW = ws ? ws.clientWidth : window.innerWidth;
+        const baseW = inner.scrollWidth || inner.offsetWidth || wsW;
+        const baseH = inner.scrollHeight || inner.offsetHeight || 0;
+        const overflowsX = (baseW * scale) > (wsW - 4);
+        inner.style.transformOrigin = overflowsX ? 'top left' : 'top center';
+        inner.style.transform = `scale(${scale})`;
+        inner.style.marginBottom = baseH > 0 ? `${Math.round(baseH * (scale - 1))}px` : '';
+        if (overflowsX) {
+          inner.style.marginRight = `${Math.max(wsW - baseW, Math.round(baseW * (scale - 1)))}px`;
+        } else {
+          inner.style.marginRight = '';
+        }
       }
-      const wsW = ws ? ws.clientWidth : window.innerWidth;
-      const baseW = inner.scrollWidth || inner.offsetWidth || wsW;
-      const baseH = inner.scrollHeight || inner.offsetHeight || 0;
-      const overflowsX = (baseW * scale) > (wsW - 4);
-      inner.style.transformOrigin = overflowsX ? 'top left' : 'top center';
-      inner.style.transform = `scale(${scale})`;
-      inner.style.marginBottom = baseH > 0 ? `${Math.round(baseH * (scale - 1))}px` : '';
-      inner.style.marginRight = overflowsX ? `${Math.max(0, Math.round(baseW * (scale - 1)))}px` : '';
+
+      if (ws) {
+        const nextRect = inner.getBoundingClientRect();
+        const targetScreenX = nextRect.left + docX * scale;
+        const targetScreenY = nextRect.top + docY * scale;
+        ws.scrollLeft = Math.max(0, ws.scrollLeft + (targetScreenX - focusViewX));
+        ws.scrollTop = Math.max(0, ws.scrollTop + (targetScreenY - focusViewY));
+      }
+      window.DocFlow?.ImageManager?.refreshElementListeners?.();
     },
     getZoom: ()=>{
       const inner = document.getElementById('workspaceInner');
@@ -9312,11 +9567,13 @@
       if (loadFromStorage()){
         schedulePaginate(true);
       }
-      setTimeout(()=> pushUndo(), 500);
+      setTimeout(()=> {
+        if (isDocxMode() && !hasExternalDocLoad && !_docUserEditedSinceLoad) {
+          window.DocFlow?.Editor?.resetHistoryForTab?.(getContentHtml());
+        }
+      }, 500);
     }
     setInterval(saveToStorage, 5000);
-    const wsEl = document.getElementById('workspace');
-    if (wsEl) wsEl.addEventListener('input', ()=> pushUndo(), true);
   });
 
   })();
