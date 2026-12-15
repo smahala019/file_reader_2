@@ -407,6 +407,9 @@
       return;
     }
     if (document.body.classList.contains('docx-mode') && window.DocEditor) {
+      if (isMobileView() && !force) {
+        return;
+      }
       const docxWs = getDocxWorkspace();
       if (savedSelection && docxWs && docxWs.contains(savedSelection.commonAncestorContainer)) {
         const scEl = savedSelection.commonAncestorContainer.nodeType === 1 ? savedSelection.commonAncestorContainer : savedSelection.commonAncestorContainer.parentElement;
@@ -2364,6 +2367,172 @@
     }, delay);
   }
 
+  function reconcileDomChildrenForRestore(hostEl, tmpEl) {
+    if (!hostEl || !tmpEl) return;
+    // Reuse loaded <img> elements by src so image bitmaps stay decoded with zero flash
+    const liveImgsBySrc = new Map();
+    hostEl.querySelectorAll('img').forEach(img => {
+      const src = img.getAttribute('src') || '';
+      if (!src) return;
+      if (!liveImgsBySrc.has(src)) liveImgsBySrc.set(src, []);
+      liveImgsBySrc.get(src).push(img);
+    });
+    const adoptLiveImages = (targetNode) => {
+      if (!targetNode || targetNode.nodeType !== 1 || !liveImgsBySrc.size) return;
+      const imgs = targetNode.tagName === 'IMG' ? [targetNode] : Array.from(targetNode.querySelectorAll('img'));
+      imgs.forEach(newImg => {
+        const src = newImg.getAttribute('src') || '';
+        const pool = src ? liveImgsBySrc.get(src) : null;
+        if (!pool || !pool.length) return;
+        const liveImg = pool.shift();
+        if (!liveImg || !liveImg.parentNode) return;
+        Array.from(liveImg.attributes).forEach(attr => {
+          if (!newImg.hasAttribute(attr.name)) liveImg.removeAttribute(attr.name);
+        });
+        Array.from(newImg.attributes).forEach(attr => {
+          if (liveImg.getAttribute(attr.name) !== attr.value) liveImg.setAttribute(attr.name, attr.value);
+        });
+        if (newImg === targetNode) return;
+        newImg.replaceWith(liveImg);
+      });
+    };
+
+    const nextNodes = Array.from(tmpEl.childNodes);
+    const curNodes = Array.from(hostEl.childNodes);
+
+    let start = 0;
+    while (start < curNodes.length && start < nextNodes.length) {
+      const a = curNodes[start];
+      const b = nextNodes[start];
+      const same = (a.nodeType === 3 && b.nodeType === 3 && a.textContent === b.textContent) ||
+        (a.nodeType === 1 && b.nodeType === 1 && a.outerHTML === b.outerHTML);
+      if (!same) break;
+      start++;
+    }
+
+    let curEnd = curNodes.length - 1;
+    let nextEnd = nextNodes.length - 1;
+    while (curEnd >= start && nextEnd >= start) {
+      const a = curNodes[curEnd];
+      const b = nextNodes[nextEnd];
+      const same = (a.nodeType === 3 && b.nodeType === 3 && a.textContent === b.textContent) ||
+        (a.nodeType === 1 && b.nodeType === 1 && a.outerHTML === b.outerHTML);
+      if (!same) break;
+      curEnd--;
+      nextEnd--;
+    }
+
+    const anchorNode = (curEnd + 1 < curNodes.length) ? curNodes[curEnd + 1] : null;
+    for (let i = start; i <= curEnd; i++) {
+      if (curNodes[i].parentNode === hostEl) curNodes[i].remove();
+    }
+    const frag = document.createDocumentFragment();
+    for (let j = start; j <= nextEnd; j++) {
+      adoptLiveImages(nextNodes[j]);
+      frag.appendChild(nextNodes[j]);
+    }
+    if (anchorNode && anchorNode.parentNode === hostEl) {
+      hostEl.insertBefore(frag, anchorNode);
+    } else {
+      hostEl.appendChild(frag);
+    }
+  }
+
+  function applyEditorStateHtmlSmoothly(targetState) {
+    if (!editor || !targetState) return;
+    const edWrap = $('#editorWrap');
+    const keptTop = edWrap ? edWrap.scrollTop : 0;
+    const keptLeft = edWrap ? edWrap.scrollLeft : 0;
+    const oldExcelVp = editor.querySelector('.excel-sheet-viewport');
+    const keptExTop = oldExcelVp ? oldExcelVp.scrollTop : 0;
+    const keptExLeft = oldExcelVp ? oldExcelVp.scrollLeft : 0;
+
+    editor.classList.add('df-restoring-snapshot');
+    const tmp = document.createElement('div');
+    tmp.innerHTML = targetState.html || '';
+
+    const liveTable = editor.querySelector('.excel-grid-table');
+    const nextTable = tmp.querySelector('.excel-grid-table');
+    if (liveTable && nextTable) {
+      const liveRows = liveTable.querySelectorAll('tbody > tr');
+      const nextRows = nextTable.querySelectorAll('tbody > tr');
+      if (liveRows.length === nextRows.length && liveRows.length > 0) {
+        for (let r = 0; r < liveRows.length; r++) {
+          if (liveRows[r].outerHTML !== nextRows[r].outerHTML) {
+            liveRows[r].innerHTML = nextRows[r].innerHTML;
+            Array.from(liveRows[r].attributes).forEach(attr => {
+              if (!nextRows[r].hasAttribute(attr.name)) liveRows[r].removeAttribute(attr.name);
+            });
+            Array.from(nextRows[r].attributes).forEach(attr => {
+              liveRows[r].setAttribute(attr.name, attr.value);
+            });
+          }
+        }
+        const liveHead = liveTable.querySelector('thead');
+        const nextHead = nextTable.querySelector('thead');
+        if (liveHead && nextHead && liveHead.outerHTML !== nextHead.outerHTML) {
+          liveHead.innerHTML = nextHead.innerHTML;
+        }
+      } else {
+        reconcileDomChildrenForRestore(editor, tmp);
+      }
+    } else {
+      reconcileDomChildrenForRestore(editor, tmp);
+    }
+
+    notifyChange();
+
+    if (targetState.isExcel || editor.querySelector('.excel-grid-table')) {
+      if (window.DocFlow?.setupExcelInteractions) {
+        window.DocFlow.setupExcelInteractions();
+      }
+      const curExVp = editor.querySelector('.excel-sheet-viewport');
+      if (curExVp) {
+        curExVp.scrollTop = keptExTop;
+        curExVp.scrollLeft = keptExLeft;
+      }
+      const table = editor.querySelector('.excel-grid-table');
+      const targetCoord = targetState.activeCellCoord;
+      const targetCell = targetCoord ? table?.querySelector(`td[data-coord="${targetCoord}"]`) : (table?.querySelector('tbody td') || null);
+      if (targetCell) {
+        window._activeExcelCell = targetCell;
+        try { targetCell.focus({ preventScroll: true }); } catch (_) { targetCell.focus(); }
+        table.querySelectorAll('td.excel-cell-focus').forEach(c => c.classList.remove('excel-cell-focus'));
+        targetCell.classList.add('excel-cell-focus');
+        const formulaInput = editor.querySelector('.excel-formula-input');
+        const coordBox = editor.querySelector('.excel-coord-box');
+        if (formulaInput) formulaInput.value = targetCell.textContent || '';
+        if (coordBox) coordBox.value = targetCell.dataset.coord || targetCoord || 'A1';
+      }
+    } else if (targetState.isPpt || (window.DocFlow?.isPptxDocument?.())) {
+      if (window.DocFlow.selectPptSlide) window.DocFlow.selectPptSlide(targetState.slideIdx, { preserveScroll: true });
+      else if (window.DocFlow.updatePptSidebar) window.DocFlow.updatePptSidebar({ preserveScroll: true });
+      const activeSlide = editor.querySelector(`.ppt-slide[data-slide-index="${targetState.slideIdx}"]`) || editor.querySelector('.pptx-slide-wrapper.active-slide') || editor.querySelector('.ppt-slide');
+      if (activeSlide && !isMobileView()) {
+        const firstEditable = activeSlide.querySelector('[contenteditable="true"]') || activeSlide;
+        try { firstEditable.focus({ preventScroll: true }); } catch (_) { firstEditable.focus(); }
+      }
+    } else {
+      if (!isMobileView()) {
+        try { editor.focus({ preventScroll: true }); } catch (_) { editor.focus(); }
+      }
+      if (typeof targetState.caretOffset === 'number') {
+        setCaretOffsetWithin(editor, targetState.caretOffset);
+      }
+    }
+
+    if (edWrap) {
+      edWrap.scrollTop = keptTop;
+      edWrap.scrollLeft = keptLeft;
+    }
+    window.DocFlow?.ImageManager?.refreshElementListeners?.();
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => editor.classList.remove('df-restoring-snapshot'));
+    } else {
+      editor.classList.remove('df-restoring-snapshot');
+    }
+  }
+
   function undo() {
     if (document.body.classList.contains('reading-mode')) return false;
     clearTimeout(snapshotTimer);
@@ -2396,40 +2565,7 @@
           if (syncedHtml) targetState.html = syncedHtml;
           notifyChange();
         } else if (editor) {
-          editor.innerHTML = targetState.html;
-          notifyChange();
-          if (targetState.isExcel || editor.querySelector('.excel-grid-table')) {
-            if (window.DocFlow?.setupExcelInteractions) {
-              window.DocFlow.setupExcelInteractions();
-            }
-            const table = editor.querySelector('.excel-grid-table');
-            const targetCoord = targetState.activeCellCoord;
-            const targetCell = targetCoord ? table?.querySelector(`td[data-coord="${targetCoord}"]`) : (table?.querySelector('tbody td') || null);
-            if (targetCell) {
-              window._activeExcelCell = targetCell;
-              targetCell.focus();
-              table.querySelectorAll('td.excel-cell-focus').forEach(c => c.classList.remove('excel-cell-focus'));
-              targetCell.classList.add('excel-cell-focus');
-              const formulaInput = editor.querySelector('.excel-formula-input');
-              const coordBox = editor.querySelector('.excel-coord-box');
-              if (formulaInput) formulaInput.value = targetCell.textContent || '';
-              if (coordBox) coordBox.value = targetCell.dataset.coord || targetCoord || 'A1';
-            }
-          } else if (targetState.isPpt || (window.DocFlow?.isPptxDocument?.())) {
-            if (window.DocFlow.selectPptSlide) window.DocFlow.selectPptSlide(targetState.slideIdx);
-            else if (window.DocFlow.updatePptSidebar) window.DocFlow.updatePptSidebar();
-            const activeSlide = editor.querySelector(`.ppt-slide[data-slide-index="${targetState.slideIdx}"]`) || editor.querySelector('.ppt-slide');
-            if (activeSlide) {
-              const firstEditable = activeSlide.querySelector('[contenteditable="true"]') || activeSlide;
-              firstEditable.focus();
-            }
-          } else {
-            editor.focus();
-            if (typeof targetState.caretOffset === 'number') {
-              setCaretOffsetWithin(editor, targetState.caretOffset);
-            }
-          }
-          window.DocFlow?.ImageManager?.refreshElementListeners?.();
+          applyEditorStateHtmlSmoothly(targetState);
         }
       }
       isUndoRedoing = false;
@@ -2464,40 +2600,7 @@
           if (syncedHtml) state.html = syncedHtml;
           notifyChange();
         } else if (editor) {
-          editor.innerHTML = state.html;
-          notifyChange();
-          if (state.isExcel || editor.querySelector('.excel-grid-table')) {
-            if (window.DocFlow?.setupExcelInteractions) {
-              window.DocFlow.setupExcelInteractions();
-            }
-            const table = editor.querySelector('.excel-grid-table');
-            const targetCoord = state.activeCellCoord;
-            const targetCell = targetCoord ? table?.querySelector(`td[data-coord="${targetCoord}"]`) : (table?.querySelector('tbody td') || null);
-            if (targetCell) {
-              window._activeExcelCell = targetCell;
-              targetCell.focus();
-              table.querySelectorAll('td.excel-cell-focus').forEach(c => c.classList.remove('excel-cell-focus'));
-              targetCell.classList.add('excel-cell-focus');
-              const formulaInput = editor.querySelector('.excel-formula-input');
-              const coordBox = editor.querySelector('.excel-coord-box');
-              if (formulaInput) formulaInput.value = targetCell.textContent || '';
-              if (coordBox) coordBox.value = targetCell.dataset.coord || targetCoord || 'A1';
-            }
-          } else if (state.isPpt || (window.DocFlow?.isPptxDocument?.())) {
-            if (window.DocFlow.selectPptSlide) window.DocFlow.selectPptSlide(state.slideIdx);
-            else if (window.DocFlow.updatePptSidebar) window.DocFlow.updatePptSidebar();
-            const activeSlide = editor.querySelector(`.ppt-slide[data-slide-index="${state.slideIdx}"]`) || editor.querySelector('.ppt-slide');
-            if (activeSlide) {
-              const firstEditable = activeSlide.querySelector('[contenteditable="true"]') || activeSlide;
-              firstEditable.focus();
-            }
-          } else {
-            editor.focus();
-            if (typeof state.caretOffset === 'number') {
-              setCaretOffsetWithin(editor, state.caretOffset);
-            }
-          }
-          window.DocFlow?.ImageManager?.refreshElementListeners?.();
+          applyEditorStateHtmlSmoothly(state);
         }
       }
       isUndoRedoing = false;
@@ -3137,13 +3240,41 @@
       }
     } catch (e) { }
 
+    // Helper: Resolve representative element node inside a Range (handles element-boundary selections)
+    const getRangeStyleNode = (range) => {
+      if (!range) return null;
+      let node = range.startContainer;
+      if (!range.collapsed) {
+        try {
+          const root = range.commonAncestorContainer.nodeType === Node.TEXT_NODE
+            ? range.commonAncestorContainer.parentElement
+            : range.commonAncestorContainer;
+          if (root) {
+            const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+            const testR = document.createRange();
+            let tn;
+            while ((tn = walker.nextNode())) {
+              if (!tn.nodeValue || !tn.nodeValue.replace(/[\u200B]/g, '').length) continue;
+              testR.selectNodeContents(tn);
+              if (range.compareBoundaryPoints(Range.START_TO_END, testR) > 0 &&
+                  range.compareBoundaryPoints(Range.END_TO_START, testR) < 0) {
+                node = tn;
+                break;
+              }
+            }
+          }
+        } catch (_) { }
+      }
+      if (node && node.nodeType === Node.TEXT_NODE) node = node.parentElement;
+      return node;
+    };
+
     // Font Family sync (Accurately detect font family from clicked paragraph or DOM node)
     try {
       const sel = window.getSelection();
       const docxWs = document.getElementById('workspace');
       if (sel && sel.rangeCount && ((editor && editor.contains(sel.getRangeAt(0).commonAncestorContainer)) || (docxWs && docxWs.contains(sel.getRangeAt(0).commonAncestorContainer)))) {
-        let node = sel.getRangeAt(0).startContainer;
-        if (node.nodeType === Node.TEXT_NODE) node = node.parentElement;
+        const node = getRangeStyleNode(sel.getRangeAt(0));
         if (node) {
           const fontElem = node.closest('[style*="font-family"], font[face]') || node;
           const compFont = (fontElem.tagName === 'FONT' ? fontElem.getAttribute('face') : null) || fontElem.style?.fontFamily || window.getComputedStyle(node).fontFamily;
@@ -3171,8 +3302,7 @@
       const sel = window.getSelection();
       if (fontSizeInput && sel && sel.rangeCount && isNodeInActiveDoc(sel.getRangeAt(0).commonAncestorContainer)) {
         if (document.activeElement !== fontSizeInput) {
-          let node = sel.getRangeAt(0).startContainer;
-          if (node.nodeType === Node.TEXT_NODE) node = node.parentElement;
+          const node = getRangeStyleNode(sel.getRangeAt(0));
           if (node) {
             const compSize = window.getComputedStyle(node).fontSize;
             const pxVal = parseFloat(compSize);
@@ -4722,8 +4852,133 @@
     showToast('Customized line inserted', 'success');
   }
 
+  function showPreservedSelectionHighlight(range) {
+    try {
+      if (typeof CSS !== 'undefined' && CSS.highlights && typeof Highlight !== 'undefined') {
+        if (range && !range.collapsed && isNodeInActiveDoc(range.commonAncestorContainer)) {
+          CSS.highlights.set('df-preserved-selection', new Highlight(range.cloneRange()));
+        }
+      }
+    } catch (_) { }
+  }
+
+  function clearPreservedSelectionHighlight() {
+    try {
+      if (typeof CSS !== 'undefined' && CSS.highlights) {
+        CSS.highlights.delete('df-preserved-selection');
+      }
+    } catch (_) { }
+  }
+
+  function focusEditableHostForRange(range, forceFocus = true) {
+    if (!range) return null;
+    let host = range.commonAncestorContainer;
+    if (host && host.nodeType === Node.TEXT_NODE) host = host.parentElement;
+    const editHost = host?.closest?.('.doc-flow, .hf-area, [contenteditable="true"]') || getActiveDocContainer() || editor;
+    if (editHost && (forceFocus || !isMobileView()) && document.activeElement !== editHost && typeof editHost.focus === 'function') {
+      try { editHost.focus({ preventScroll: true }); } catch (_) { editHost.focus(); }
+    }
+    return editHost;
+  }
+
+  function applyInlineCssToRange(range, propName, propValue) {
+    if (!range || range.collapsed) return null;
+    if (!isNodeInActiveDoc(range.commonAncestorContainer)) return null;
+
+    const workRange = range.cloneRange();
+    if (workRange.startContainer.nodeType === Node.TEXT_NODE && workRange.startContainer === workRange.endContainer) {
+      const tn = workRange.startContainer;
+      const sOff = workRange.startOffset;
+      const eOff = workRange.endOffset;
+      if (eOff > sOff) {
+        if (eOff < tn.nodeValue.length) tn.splitText(eOff);
+        let targetTn = tn;
+        if (sOff > 0) targetTn = tn.splitText(sOff);
+        workRange.setStart(targetTn, 0);
+        workRange.setEnd(targetTn, targetTn.nodeValue.length);
+      }
+    } else {
+      if (workRange.endContainer.nodeType === Node.TEXT_NODE && workRange.endOffset > 0 && workRange.endOffset < workRange.endContainer.nodeValue.length) {
+        workRange.endContainer.splitText(workRange.endOffset);
+      }
+      if (workRange.startContainer.nodeType === Node.TEXT_NODE && workRange.startOffset > 0 && workRange.startOffset < workRange.startContainer.nodeValue.length) {
+        const splitStart = workRange.startContainer.splitText(workRange.startOffset);
+        workRange.setStart(splitStart, 0);
+      }
+    }
+
+    const rootEl = workRange.commonAncestorContainer.nodeType === Node.TEXT_NODE
+      ? workRange.commonAncestorContainer.parentElement
+      : workRange.commonAncestorContainer;
+    if (!rootEl) return null;
+
+    const targetTextNodes = [];
+    const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT);
+    const testR = document.createRange();
+    let tn;
+    while ((tn = walker.nextNode())) {
+      if (!tn.nodeValue || tn.nodeValue.length === 0) continue;
+      const pEl = tn.parentElement;
+      if (!pEl || pEl.closest('.slide-quick-action-bar, .slide-overflow-warning, .df-img-toolbar, .df-note-tools, .df-hf-delete-btn')) continue;
+      testR.selectNodeContents(tn);
+      if (workRange.compareBoundaryPoints(Range.START_TO_END, testR) > 0 &&
+          workRange.compareBoundaryPoints(Range.END_TO_START, testR) < 0) {
+        targetTextNodes.push(tn);
+      }
+    }
+    if (!targetTextNodes.length) return null;
+
+    targetTextNodes.forEach(textNode => {
+      const p = textNode.parentElement;
+      if (p && (p.tagName === 'SPAN' || p.tagName === 'FONT') && p.childNodes.length === 1 && isNodeInActiveDoc(p)) {
+        if (propName === 'fontSize') p.removeAttribute('size');
+        if (propName === 'fontFamily') p.removeAttribute('face');
+        p.style[propName] = propValue;
+        let up = p.parentElement;
+        while (up && (up.tagName === 'SPAN' || up.tagName === 'FONT') && up.childNodes.length === 1 && isNodeInActiveDoc(up)) {
+          if (propName === 'fontSize') {
+            up.removeAttribute('size');
+            up.style.fontSize = '';
+          } else if (propName === 'fontFamily') {
+            up.removeAttribute('face');
+            up.style.fontFamily = '';
+          }
+          up = up.parentElement;
+        }
+      } else {
+        const span = document.createElement('span');
+        span.style[propName] = propValue;
+        textNode.parentNode.insertBefore(span, textNode);
+        span.appendChild(textNode);
+      }
+    });
+
+    const finalRange = document.createRange();
+    finalRange.setStart(targetTextNodes[0], 0);
+    const lastTn = targetTextNodes[targetTextNodes.length - 1];
+    finalRange.setEnd(lastTn, lastTn.nodeValue.length);
+    return finalRange;
+  }
+
+  function resolveActiveEditableRange(preferredRange = null) {
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0) {
+      const r = sel.getRangeAt(0);
+      if (isNodeInActiveDoc(r.commonAncestorContainer)) {
+        return r.cloneRange();
+      }
+    }
+    if (preferredRange && isNodeInActiveDoc(preferredRange.commonAncestorContainer)) {
+      return preferredRange.cloneRange();
+    }
+    if (savedSelection && isNodeInActiveDoc(savedSelection.commonAncestorContainer)) {
+      return savedSelection.cloneRange();
+    }
+    return null;
+  }
+
   // Set Font Size (Arbitrary number — points 'pt' in Word/DOCX mode, pixels 'px' elsewhere)
-  function setFontSize(val) {
+  function setFontSize(val, opts = {}) {
     if (document.body.classList.contains('reading-mode') || window.DocFlow.currentMode !== 'edit' || !editor) return;
     const docxMode = isDocxActive();
     const size = Math.max(1, parseInt(val, 10) || (docxMode ? 11 : 15));
@@ -4732,23 +4987,6 @@
     if (docxMode) {
       const wp = document.getElementById('wordpageApp');
       if (wp) wp.dataset.docxFontPt = String(size);
-      const curFlow = window.DocEditor?.getActiveFlow?.();
-      const sNow = window.getSelection();
-      if (!sNow || !sNow.rangeCount || !sNow.getRangeAt(0).commonAncestorContainer?.closest?.('.doc-flow')) {
-        restoreSelection();
-      }
-      const sAfter = window.getSelection();
-      if (curFlow && (!sAfter || !sAfter.rangeCount || !sAfter.getRangeAt(0).commonAncestorContainer?.closest?.('.doc-flow'))) {
-        try { curFlow.focus({ preventScroll: true }); } catch (_) { curFlow.focus(); }
-        const firstBlk = curFlow.firstElementChild || curFlow;
-        const r = document.createRange();
-        r.setStart(firstBlk, 0);
-        r.collapse(true);
-        sAfter?.removeAllRanges();
-        sAfter?.addRange(r);
-      }
-    } else {
-      focusEditor();
     }
 
     const excelCells = getSelectedExcelCells();
@@ -4765,12 +5003,25 @@
     const fontSizeInput = $('#fontSizeInput');
     if (fontSizeInput) fontSizeInput.value = size;
 
-    const sel = window.getSelection();
-    if (!sel || !sel.rangeCount) return;
+    let range = resolveActiveEditableRange(opts.preferredRange);
+    if (!range && docxMode) {
+      const curFlow = window.DocEditor?.getActiveFlow?.() || getDocxWorkspace()?.querySelector('.doc-flow');
+      if (curFlow) {
+        const firstBlk = curFlow.firstElementChild || curFlow;
+        range = document.createRange();
+        range.setStart(firstBlk, 0);
+        range.collapse(true);
+      }
+    }
+    if (!range) return;
 
-    const range = sel.getRangeAt(0);
+    const keepInputFocus = !!opts.keepInputFocus;
+    saveSnapshot();
 
     if (range.collapsed) {
+      if (!keepInputFocus && !isMobileView()) {
+        focusEditableHostForRange(range, false);
+      }
       if (docxMode) {
         let anc = range.startContainer;
         if (anc.nodeType === Node.TEXT_NODE) anc = anc.parentElement;
@@ -4779,57 +5030,86 @@
           blk.style.fontSize = size + unit;
           window.DocEditor?.repaginate?.(true);
           notifyChange();
+          saveSnapshot();
           return;
         }
       }
-      // Caret is collapsed inside text: insert a styled span containing zero-width space
       const span = document.createElement('span');
       span.style.fontSize = size + unit;
       span.innerHTML = '&#8203;';
-      insertNodeAtCursor(span);
+      range.insertNode(span);
 
       const newRange = document.createRange();
       newRange.setStart(span.firstChild, 1);
       newRange.setEnd(span.firstChild, 1);
-      sel.removeAllRanges();
-      sel.addRange(newRange);
       savedSelection = newRange.cloneRange();
-      if (docxMode) window.DocEditor?.repaginate?.(true);
+      if (!keepInputFocus) {
+        const sel = window.getSelection();
+        if (sel) {
+          sel.removeAllRanges();
+          sel.addRange(newRange);
+        }
+      }
+      if (docxMode && !keepInputFocus) window.DocEditor?.repaginate?.(true);
+      notifyChange();
+      saveSnapshot();
       return;
     }
 
-    // Text is selected:
-    // Execute fontSize command then replace resultant font/span elements with custom size
-    try {
-      document.execCommand('styleWithCSS', false, true);
-    } catch (e) { }
+    let finalRange = applyInlineCssToRange(range, 'fontSize', size + unit);
+    if (!finalRange) {
+      if (docxMode) {
+        const selR = range;
+        const sizeRoot = getDocxWorkspace() || editor;
+        sizeRoot.querySelectorAll('.doc-flow > p, .doc-flow > li').forEach(blk => {
+          try {
+            if (selR.intersectsNode(blk) && blk.textContent.replace(/[\u200B\s]/g, '') === '') {
+              blk.style.fontSize = size + unit;
+            }
+          } catch (_) { }
+        });
+      }
+      finalRange = range;
+    }
 
-    try {
-      document.execCommand('fontSize', false, '7');
-    } catch (e) { }
+    savedSelection = finalRange.cloneRange();
+    if (opts.onResolvedRange) {
+      try { opts.onResolvedRange(finalRange.cloneRange()); } catch (_) { }
+    }
 
-    // Locate all newly created font/span elements with size 7 / xxx-large
-    const sizeRoot = (docxMode ? getDocxWorkspace() : null) || editor;
-    const fontNodes = sizeRoot.querySelectorAll('font[size="7"], [style*="-webkit-xxx-large"], [style*="xxx-large"]');
-    fontNodes.forEach(node => {
-      node.removeAttribute('size');
-      node.style.fontSize = size + unit;
-    });
+    if (keepInputFocus) {
+      showPreservedSelectionHighlight(finalRange);
+    } else if (!opts.skipEditorSelectionRestore) {
+      clearPreservedSelectionHighlight();
+      if (!isMobileView() || opts.restoreRealSelection) {
+        focusEditableHostForRange(finalRange, !isMobileView());
+        const sel = window.getSelection();
+        if (sel) {
+          sel.removeAllRanges();
+          sel.addRange(finalRange);
+        }
+        if (isMobileView()) {
+          showPreservedSelectionHighlight(finalRange);
+        }
+      }
+    } else {
+      clearPreservedSelectionHighlight();
+    }
 
-    if (docxMode && sel.rangeCount) {
-      const selR = sel.getRangeAt(0);
-      sizeRoot.querySelectorAll('.doc-flow > p, .doc-flow > li').forEach(blk => {
-        try {
-          if (selR.intersectsNode(blk) && blk.textContent.replace(/[\u200B\s]/g, '') === '') {
-            blk.style.fontSize = size + unit;
-          }
-        } catch (_) { }
-      });
+    if (docxMode && !keepInputFocus) {
+      window.DocEditor?.repaginate?.(true);
+      const sPost = window.getSelection();
+      if (sPost && sPost.rangeCount && isNodeInActiveDoc(sPost.getRangeAt(0).commonAncestorContainer)) {
+        savedSelection = sPost.getRangeAt(0).cloneRange();
+      }
     }
 
     notifyChange();
-    updateToolbarState();
-    if (docxMode) window.DocEditor?.repaginate?.(true);
+    saveSnapshot();
+    if (!keepInputFocus && !opts.skipEditorSelectionRestore) {
+      updateToolbarState();
+    }
+    if (fontSizeInput) fontSizeInput.value = size;
     showToast(`Font size set to ${size}${unit}`, 'info');
   }
 
@@ -5644,7 +5924,7 @@
     const fontFamilyInput = $('#fontFamilyInput');
     const fontFamilyPopover = $('#fontFamilyPopover');
 
-    function applySelectedFont(fontVal, fontName) {
+    function applySelectedFont(fontVal, fontName, opts = {}) {
       if (!fontVal) return;
       saveSnapshot();
       window._activeExcelFontFamily = fontVal;
@@ -5673,31 +5953,74 @@
         saveSnapshot();
         updateToolbarState();
       } else if (window.DocFlow.currentMode === 'edit') {
-        restoreSelection();
-        const sel = window.getSelection();
-        if (sel && sel.isCollapsed && sel.rangeCount > 0) {
-          let node = sel.getRangeAt(0).startContainer;
-          if (node.nodeType === Node.TEXT_NODE) node = node.parentElement;
-          const block = node?.closest('p, div:not(.doc-flow):not(.page-body):not(.page), h1, h2, h3, h4, h5, h6, li, td, th');
-          if (block && isNodeInActiveDoc(block)) {
-            block.style.fontFamily = fontVal;
+        const range = resolveActiveEditableRange(opts.preferredRange);
+        if (range) {
+          if (range.collapsed) {
+            let node = range.startContainer;
+            if (node.nodeType === Node.TEXT_NODE) node = node.parentElement;
+            const block = node?.closest('p, div:not(.doc-flow):not(.page-body):not(.page), h1, h2, h3, h4, h5, h6, li, td, th');
+            if (block && isNodeInActiveDoc(block)) {
+              block.style.fontFamily = fontVal;
+            } else {
+              const span = document.createElement('span');
+              span.style.fontFamily = fontVal;
+              span.innerHTML = '&#8203;';
+              range.insertNode(span);
+              const nr = document.createRange();
+              nr.setStart(span.firstChild, 1);
+              nr.setEnd(span.firstChild, 1);
+              savedSelection = nr.cloneRange();
+              if (!opts.skipEditorSelectionRestore && (!isMobileView() || opts.restoreRealSelection)) {
+                focusEditableHostForRange(nr, !isMobileView());
+                const sel = window.getSelection();
+                if (sel) {
+                  sel.removeAllRanges();
+                  sel.addRange(nr);
+                }
+              }
+            }
           } else {
-            document.execCommand('fontName', false, fontVal);
+            const finalRange = applyInlineCssToRange(range, 'fontFamily', fontVal);
+            if (finalRange) {
+              savedSelection = finalRange.cloneRange();
+              clearPreservedSelectionHighlight();
+              if (!opts.skipEditorSelectionRestore && (!isMobileView() || opts.restoreRealSelection)) {
+                focusEditableHostForRange(finalRange, !isMobileView());
+                const sel = window.getSelection();
+                if (sel) {
+                  sel.removeAllRanges();
+                  sel.addRange(finalRange);
+                }
+              }
+              if (isMobileView() && !opts.skipEditorSelectionRestore) {
+                showPreservedSelectionHighlight(finalRange);
+              }
+            }
           }
-        } else {
-          document.execCommand('fontName', false, fontVal);
+          if (isDocxActive()) {
+            window.DocEditor?.repaginate?.(true);
+            const sPost = window.getSelection();
+            if (sPost && sPost.rangeCount && isNodeInActiveDoc(sPost.getRangeAt(0).commonAncestorContainer)) {
+              savedSelection = sPost.getRangeAt(0).cloneRange();
+            }
+          }
+          notifyChange();
+          saveSnapshot();
+          if (!opts.skipEditorSelectionRestore) updateToolbarState();
         }
-        notifyChange();
-        saveSnapshot();
-        updateToolbarState();
-        if (isDocxActive()) window.DocEditor?.repaginate?.();
       }
       $$('#fontFamilyPopover .spacing-opt-item').forEach(el => {
         el.classList.toggle('active', el.dataset.font === fontVal || el.dataset.name?.toLowerCase() === (fontName || '').toLowerCase());
       });
       fontFamilyPopover?.classList.remove('show');
+      if (fontFamilyInput) {
+        fontFamilyInput.value = fontName || fontVal.replace(/['"]/g, '').split(',')[0].trim();
+        fontFamilyInput.style.fontFamily = fontVal;
+      }
       showToast(`Font family set: ${fontName || fontVal}`, 'info');
-      focusEditor();
+      if (!opts.skipEditorSelectionRestore && !isMobileView()) {
+        focusEditableHostForRange(savedSelection, true);
+      }
     }
 
     if (fontFamilyBtn) {
@@ -5717,15 +6040,41 @@
     }
 
     if (fontFamilyInput) {
-      fontFamilyInput.addEventListener('mousedown', () => saveSelection());
+      let pendingFontRange = null;
+      const captureFontRange = () => {
+        const s = saveSelection();
+        const base = s || savedSelection;
+        if (base && isNodeInActiveDoc(base.commonAncestorContainer)) {
+          pendingFontRange = base.cloneRange();
+        }
+      };
+      fontFamilyInput.addEventListener('pointerdown', captureFontRange, { capture: true });
+      fontFamilyInput.addEventListener('mousedown', captureFontRange);
+      fontFamilyInput.addEventListener('touchstart', captureFontRange, { passive: true });
       fontFamilyInput.addEventListener('focus', () => {
-        saveSelection();
+        if (!pendingFontRange || !isNodeInActiveDoc(pendingFontRange.commonAncestorContainer)) {
+          captureFontRange();
+        }
+        if (pendingFontRange && !pendingFontRange.collapsed) {
+          showPreservedSelectionHighlight(pendingFontRange);
+        }
         if (fontFamilyPopover && !fontFamilyPopover.classList.contains('show')) {
           window.DocFlow?.UI?.positionPopover?.(fontFamilyInput, fontFamilyPopover);
         }
       });
+      fontFamilyInput.addEventListener('blur', (e) => {
+        if (e.relatedTarget && fontFamilyPopover?.contains(e.relatedTarget)) return;
+        setTimeout(() => {
+          if (document.activeElement !== fontFamilyInput && document.activeElement !== $('#fontSizeInput')) {
+            clearPreservedSelectionHighlight();
+          }
+        }, 120);
+      });
       fontFamilyInput.addEventListener('input', () => {
         const query = fontFamilyInput.value.trim().toLowerCase();
+        if (pendingFontRange && !pendingFontRange.collapsed) {
+          showPreservedSelectionHighlight(pendingFontRange);
+        }
         if (fontFamilyPopover && !fontFamilyPopover.classList.contains('show')) {
           window.DocFlow?.UI?.positionPopover?.(fontFamilyInput, fontFamilyPopover);
         }
@@ -5753,19 +6102,40 @@
             const name = (item.dataset.name || '').toLowerCase();
             return name === query.toLowerCase() || name.startsWith(query.toLowerCase());
           });
+          const targetRange = pendingFontRange || savedSelection;
+          fontFamilyInput.blur();
           if (matched) {
-            applySelectedFont(matched.dataset.font, matched.dataset.name);
+            applySelectedFont(matched.dataset.font, matched.dataset.name, { preferredRange: targetRange, restoreRealSelection: true });
           } else if (query) {
-            applySelectedFont(`"${query}", sans-serif`, query);
+            applySelectedFont(`"${query}", sans-serif`, query, { preferredRange: targetRange, restoreRealSelection: true });
           }
+          pendingFontRange = null;
+        } else if (e.key === 'Escape') {
+          fontFamilyPopover?.classList.remove('show');
+          fontFamilyInput.blur();
+          if (pendingFontRange) {
+            savedSelection = pendingFontRange.cloneRange();
+            focusEditableHostForRange(pendingFontRange, !isMobileView());
+            const sel = window.getSelection();
+            if (sel && !isMobileView()) {
+              sel.removeAllRanges();
+              sel.addRange(pendingFontRange);
+            }
+          }
+          clearPreservedSelectionHighlight();
+          pendingFontRange = null;
         }
       });
+      fontFamilyInput._getPendingRange = () => pendingFontRange;
+      fontFamilyInput._clearPendingRange = () => { pendingFontRange = null; };
     }
 
     $$('#fontFamilyPopover .spacing-opt-item[data-font]').forEach(item => {
       item.addEventListener('mousedown', e => e.preventDefault());
       item.addEventListener('click', () => {
-        applySelectedFont(item.dataset.font, item.dataset.name || item.textContent.trim());
+        const pRange = fontFamilyInput?._getPendingRange?.() || savedSelection;
+        applySelectedFont(item.dataset.font, item.dataset.name || item.textContent.trim(), { preferredRange: pRange, restoreRealSelection: true });
+        fontFamilyInput?._clearPendingRange?.();
       });
     });
 
@@ -5775,31 +6145,104 @@
     const fontSizeInc = $('#fontSizeInc');
 
     if (fontSizeInput) {
-      fontSizeInput.addEventListener('mousedown', () => saveSelection());
+      let pendingSizeRange = null;
+      const captureSizeRange = () => {
+        const s = saveSelection();
+        const base = s || savedSelection;
+        if (base && isNodeInActiveDoc(base.commonAncestorContainer)) {
+          pendingSizeRange = base.cloneRange();
+        }
+      };
+      fontSizeInput.addEventListener('pointerdown', captureSizeRange, { capture: true });
+      fontSizeInput.addEventListener('mousedown', captureSizeRange);
+      fontSizeInput.addEventListener('touchstart', captureSizeRange, { passive: true });
+      fontSizeInput.addEventListener('focus', () => {
+        if (!pendingSizeRange || !isNodeInActiveDoc(pendingSizeRange.commonAncestorContainer)) {
+          captureSizeRange();
+        }
+        if (pendingSizeRange && !pendingSizeRange.collapsed) {
+          showPreservedSelectionHighlight(pendingSizeRange);
+        }
+      });
+      fontSizeInput.addEventListener('input', () => {
+        if (pendingSizeRange && !pendingSizeRange.collapsed) {
+          showPreservedSelectionHighlight(pendingSizeRange);
+        }
+      });
       fontSizeInput.addEventListener('change', function () {
-        setFontSize(this.value);
+        const stillFocused = document.activeElement === fontSizeInput;
+        const targetRange = pendingSizeRange || savedSelection;
+        if (stillFocused) {
+          setFontSize(this.value, {
+            preferredRange: targetRange,
+            keepInputFocus: true,
+            onResolvedRange: r => { pendingSizeRange = r; }
+          });
+        } else {
+          setFontSize(this.value, {
+            preferredRange: targetRange,
+            skipEditorSelectionRestore: true
+          });
+          pendingSizeRange = null;
+        }
+      });
+      fontSizeInput.addEventListener('blur', () => {
+        setTimeout(() => {
+          if (document.activeElement !== fontSizeInput && document.activeElement !== fontFamilyInput) {
+            clearPreservedSelectionHighlight();
+            pendingSizeRange = null;
+          }
+        }, 120);
       });
       fontSizeInput.addEventListener('keydown', function (e) {
         if (e.key === 'Enter') {
           e.preventDefault();
-          setFontSize(this.value);
+          const targetRange = pendingSizeRange || savedSelection;
+          const enteredVal = this.value;
+          fontSizeInput.blur();
+          setFontSize(enteredVal, {
+            preferredRange: targetRange,
+            restoreRealSelection: true
+          });
+          pendingSizeRange = null;
+        } else if (e.key === 'Escape') {
+          fontSizeInput.blur();
+          if (pendingSizeRange) {
+            savedSelection = pendingSizeRange.cloneRange();
+            if (!isMobileView()) {
+              focusEditableHostForRange(pendingSizeRange, true);
+              const sel = window.getSelection();
+              if (sel) {
+                sel.removeAllRanges();
+                sel.addRange(pendingSizeRange);
+              }
+            }
+          }
+          clearPreservedSelectionHighlight();
+          pendingSizeRange = null;
         }
       });
     }
 
     if (fontSizeDec) {
-      fontSizeDec.addEventListener('mousedown', e => e.preventDefault());
+      fontSizeDec.addEventListener('mousedown', e => {
+        e.preventDefault();
+        saveSelection();
+      });
       fontSizeDec.addEventListener('click', () => {
         const cur = parseInt(fontSizeInput?.value, 10) || 15;
-        setFontSize(Math.max(1, cur - 1));
+        setFontSize(Math.max(1, cur - 1), { restoreRealSelection: true });
       });
     }
 
     if (fontSizeInc) {
-      fontSizeInc.addEventListener('mousedown', e => e.preventDefault());
+      fontSizeInc.addEventListener('mousedown', e => {
+        e.preventDefault();
+        saveSelection();
+      });
       fontSizeInc.addEventListener('click', () => {
         const cur = parseInt(fontSizeInput?.value, 10) || 15;
-        setFontSize(cur + 1);
+        setFontSize(cur + 1, { restoreRealSelection: true });
       });
     }
 
@@ -7197,8 +7640,13 @@
       }, { passive: false });
     }
 
+    const MOBILE_PRINT_NAV_EXEMPT = '.dropdown-menu, .save-dropdown-menu, .tab-menu-dropdown, .tab-menu-item, #ribbonFilePrintBtn, #ribbonPrintBtn, #printBtn, #pdfPrintBtn, #readModePrintBtn, #excelPrintConfirmBtn, #pptxPrintConfirmBtn, #excelPrintModal button, #excelPrintModal label, #pptxPrintModal button, #pptxPrintModal label, [data-action="print"], #openBtn, #ribbonOpenBtn, #brandHomeLink, #ribbonSaveDropdownBtn, .tab-more-btn, .tab, .tab-close, .ribbon-tab-btn';
+
     // Universal focus protection: prevent clicking ribbon/toolbar buttons/popovers/steppers from stealing editor focus on desktop, while preventing auto keyboard opening on mobile (Issue 2)
     document.addEventListener('mousedown', e => {
+      if (e.target.closest(MOBILE_PRINT_NAV_EXEMPT)) {
+        return;
+      }
       const isControl = e.target.closest('.ribbon-container, .ribbon-menu-bar, .topbar, .quick-tools, .spacing-popover, .status-bar, .context-menu');
       const isEditableInput = e.target.closest('input:not([readonly]), textarea, select, [contenteditable="true"]');
       if (isControl && !isEditableInput) {
@@ -7218,6 +7666,9 @@
 
     // On mobile touch: touching any menu bar or ribbon button closes/prevents virtual keyboard (Issue 2)
     document.addEventListener('touchstart', e => {
+      if (e.target.closest(MOBILE_PRINT_NAV_EXEMPT)) {
+        return;
+      }
       const isControl = e.target.closest('.ribbon-container, .ribbon-menu-bar, .ribbon-panel, .topbar, #tabBar, .status-bar');
       const isEditableInput = e.target.closest('input:not([readonly]), textarea, select, [contenteditable="true"]');
       if (isControl && !isEditableInput) {
@@ -7263,7 +7714,7 @@
     // explicitly blurs any active editable element so virtual keyboard never opens automatically (Issue 1)
     const onMobileMenuTouch = (e) => {
       if (!isMobileView()) return;
-      if (e.target.closest('.dropdown-menu, .save-dropdown-menu, .tab-menu-dropdown, #ribbonFilePrintBtn, #ribbonPrintBtn, #printBtn, #pdfPrintBtn, #readModePrintBtn')) {
+      if (e.target.closest(MOBILE_PRINT_NAV_EXEMPT)) {
         return;
       }
       const menuOrRibbonCtrl = e.target.closest(

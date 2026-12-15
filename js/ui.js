@@ -140,10 +140,14 @@
     }
   }
 
-  function closeModal(modalId) {
+  function closeModal(modalId, opts = {}) {
     const modal = typeof modalId === 'string' ? $(modalId) : modalId;
     if (modal) {
+      if (document.activeElement && modal.contains(document.activeElement) && typeof document.activeElement.blur === 'function') {
+        try { document.activeElement.blur(); } catch (e) { }
+      }
       modal.classList.remove('show');
+      if (opts && opts.skipFocus) return;
       const isMobile = (window.DocFlow?.Editor?.isMobileView ? window.DocFlow.Editor.isMobileView() : (window.innerWidth <= 768 || window.matchMedia('(pointer: coarse)').matches || ('ontouchstart' in window) || navigator.maxTouchPoints > 0));
       if (!isMobile && modalId !== '#headerFooterModal' && window.DocFlow && window.DocFlow.Editor && window.DocFlow.currentMode === 'edit') {
         window.DocFlow.Editor.focusEditor();
@@ -458,9 +462,25 @@
           }
         } catch (_) {}
 
+        if (tab.name && (tab.name.toLowerCase().endsWith('.pptx') || tab.name.toLowerCase().endsWith('.ppt'))) {
+          window.DocFlow?.switchRibbonTab?.('ppt');
+        } else if (tab.name && (tab.name.toLowerCase().endsWith('.xlsx') || tab.name.toLowerCase().endsWith('.xls'))) {
+          window.DocFlow?.switchRibbonTab?.('excel');
+        } else if (tab.name && (tab.name.toLowerCase().endsWith('.md') || tab.name.toLowerCase().endsWith('.markdown'))) {
+          window.DocFlow?.switchRibbonTab?.('md');
+        } else if (tab.name && (tab.name.toLowerCase().endsWith('.html') || tab.name.toLowerCase().endsWith('.htm'))) {
+          window.DocFlow?.switchRibbonTab?.('html');
+        } else {
+          window.DocFlow?.switchRibbonTab?.('home');
+        }
+        window.DocFlow?.updateWordOnlyTools?.(tab);
+        window.DocFlow?.applyPersistedLayoutSettings?.(tab);
+        window.DocFlow?.syncPrintPageStyle?.();
+
         requestAnimationFrame(() => {
+          const isMobile = window.DocFlow?.Editor?.isMobileView?.() || false;
           if (window.DocFlow && window.DocFlow.Editor) {
-            window.DocFlow.Editor.focusEditor();
+            if (!isMobile) window.DocFlow.Editor.focusEditor();
             window.DocFlow.Editor.updateCounts();
             window.DocFlow.Editor.updateCursorPos();
             window.DocFlow.Editor.updateToolbarState();
@@ -468,23 +488,9 @@
           if (window.DocFlow && window.DocFlow.Find) {
             window.DocFlow.Find.updateOutline();
           }
-          window.DocFlow?.syncPrintPageStyle?.();
           if (window.DocFlow && window.DocFlow.updatePptSidebar) {
             window.DocFlow.updatePptSidebar();
           }
-          if (tab.name && (tab.name.toLowerCase().endsWith('.pptx') || tab.name.toLowerCase().endsWith('.ppt'))) {
-            window.DocFlow?.switchRibbonTab?.('ppt');
-          } else if (tab.name && (tab.name.toLowerCase().endsWith('.xlsx') || tab.name.toLowerCase().endsWith('.xls'))) {
-            window.DocFlow?.switchRibbonTab?.('excel');
-          } else if (tab.name && (tab.name.toLowerCase().endsWith('.md') || tab.name.toLowerCase().endsWith('.markdown'))) {
-            window.DocFlow?.switchRibbonTab?.('md');
-          } else if (tab.name && (tab.name.toLowerCase().endsWith('.html') || tab.name.toLowerCase().endsWith('.htm'))) {
-            window.DocFlow?.switchRibbonTab?.('html');
-          } else {
-            window.DocFlow?.switchRibbonTab?.('home');
-          }
-          window.DocFlow?.updateWordOnlyTools?.(tab);
-          window.DocFlow?.applyPersistedLayoutSettings?.(tab);
 
           // Handle DOM Inspector on file change (Issue 5)
           const domInspectorModal = $('#htmlDomInspectorModal');
@@ -501,7 +507,7 @@
         if (tab.storedInIdb || !tab.content || tab.content === '<p><br></p>') {
           const pdfStore = window.DocFlow?.PdfStore;
           if (pdfStore) {
-            Promise.resolve(pdfStore.get('content-' + tab.id)).then(storedContent => {
+            tab._idbLoadPromise = Promise.resolve(pdfStore.get('content-' + tab.id)).then(storedContent => {
               tab._pendingIdbLoad = false;
               if (storedContent && (tab.storedInIdb || storedContent.length > (tab.content || '').length)) {
                 tab.content = storedContent;
@@ -515,11 +521,11 @@
                 window.DocFlow?.updatePptSidebar?.();
                 if (isExcelOrCsv) window.DocFlow?.setupExcelInteractions?.();
               }
-            }).catch(() => { tab._pendingIdbLoad = false; });
+            }).catch(() => { tab._pendingIdbLoad = false; }).finally(() => { tab._idbLoadPromise = null; });
           }
         }
       } else if (tab.type === 'pdf') {
-        document.body.classList.remove('docx-mode');
+        document.body.classList.remove('docx-mode', 'slide-deck-mode', 'is-excel-or-ppt-file');
 
         const domInspectorModal = $('#htmlDomInspectorModal');
         if (domInspectorModal && domInspectorModal.classList.contains('show')) {
@@ -527,6 +533,8 @@
         }
         const sidebar = $('#pptxSlideSidebar');
         if (sidebar) sidebar.style.display = 'none';
+        window.DocFlow?.updateTopbar?.(tab);
+        window.DocFlow?.switchMode?.('view');
         window.DocFlow?.switchRibbonTab?.('pdf');
         if (tab.pdfData && window.DocFlow && window.DocFlow.PDF) {
           window.DocFlow.PDF.loadPdfTab(tab);
@@ -558,18 +566,26 @@
 
       // Issue 1.a & Issue 2: Ensure doc lock UI and tab list are rendered immediately on tab activation
       window.DocFlow?.updateDocLockUI?.(tab);
-      this.render();
-      this.save();
-      window.DocFlow?.Recent?.renderDropdown?.($('#recentTabsSearchInput')?.value || '');
+      if (!this._inSwitchTo) {
+        this.render();
+        this.save();
+        window.DocFlow?.Recent?.renderDropdown?.($('#recentTabsSearchInput')?.value || '');
+      }
     },
 
     switchTo(id) {
       if (id === this.activeId) return;
+      window.DocFlow?.cleanupPrintArtifacts?.();
       this.saveCurrent();
       this.activeId = id;
       const tab = this.get(id);
       if (!tab) return;
-      this.activateTab(tab);
+      this._inSwitchTo = true;
+      try {
+        this.activateTab(tab);
+      } finally {
+        this._inSwitchTo = false;
+      }
       this.render();
       this.save();
       window.DocFlow?.Recent?.renderDropdown?.($('#recentTabsSearchInput')?.value || '');
@@ -738,6 +754,7 @@
     },
 
     render() {
+      document.querySelectorAll('body > .tab-menu-dropdown[data-portaled="true"]').forEach(d => d.remove());
       const tabList = $('#tabList');
       const tabBar = $('#tabBar');
       if (!tabList || !tabBar) return;
@@ -777,6 +794,11 @@
           const wasOpen = menuDropdown.classList.contains('show');
           closeAllPopovers();
           if (!wasOpen) {
+            if (menuDropdown.parentNode !== document.body) {
+              menuDropdown._originTabEl = el;
+              menuDropdown.dataset.portaled = 'true';
+              document.body.appendChild(menuDropdown);
+            }
             positionPopover(moreBtn, menuDropdown);
           }
         });
@@ -784,7 +806,7 @@
         menuDropdown?.querySelectorAll('.tab-menu-item').forEach(item => {
           item.addEventListener('click', e => {
             e.stopPropagation();
-            menuDropdown.classList.remove('show');
+            closeAllPopovers();
             const action = item.dataset.action;
             if (action === 'rename') {
               this.rename(tab.id);
@@ -795,8 +817,16 @@
               }
             } else if (action === 'print') {
               if (this.activeId !== tab.id) this.switchTo(tab.id);
-              if (window.DocFlow?.triggerPrint) window.DocFlow.triggerPrint();
-              else window.print();
+              if (tab._pendingIdbLoad && tab._idbLoadPromise) {
+                tab._idbLoadPromise.then(() => {
+                  if (window.DocFlow?.triggerPrint) window.DocFlow.triggerPrint();
+                  else window.print();
+                });
+              } else if (window.DocFlow?.triggerPrint) {
+                window.DocFlow.triggerPrint();
+              } else {
+                window.print();
+              }
             } else if (action === 'close') {
               this.close(tab.id);
             }
@@ -953,13 +983,13 @@
     // Bug 9 & Problem 6: If trigger is in ribbon/header/toolbar, always open below the trigger to never cover toolbar buttons
     if (isRibbonOrHeader) {
       popover.style.top = (rect.bottom + 6) + 'px';
-      popover.style.maxHeight = Math.min(spaceBelow - 8, maxAllowedHeight) + 'px';
+      popover.style.maxHeight = Math.max(110, Math.min(spaceBelow - 8, maxAllowedHeight)) + 'px';
     } else if (spaceBelow < 120 && spaceAbove > spaceBelow) {
       popover.style.top = Math.max(8, rect.top - Math.min(popover.offsetHeight || maxAllowedHeight, spaceAbove) - 6) + 'px';
-      popover.style.maxHeight = Math.min(spaceAbove - 12, maxAllowedHeight) + 'px';
+      popover.style.maxHeight = Math.max(110, Math.min(spaceAbove - 12, maxAllowedHeight)) + 'px';
     } else {
       popover.style.top = (rect.bottom + 6) + 'px';
-      popover.style.maxHeight = Math.min(spaceBelow - 8, maxAllowedHeight) + 'px';
+      popover.style.maxHeight = Math.max(110, Math.min(spaceBelow - 8, maxAllowedHeight)) + 'px';
     }
 
     const popoverWidth = popover.offsetWidth || (isMobile ? 240 : 260);
@@ -975,6 +1005,18 @@
     // Issue 5: Close all dropdowns & popovers across all toolbars and views
     document.querySelectorAll('.margin-popover.show, .bullet-popover.show, .spacing-popover.show, .tab-menu-dropdown.show, .dropdown.show, .dropdown-menu.show, .df-popover.show, #saveDropdown.show, .slide-plus-menu.open').forEach(p => {
       p.classList.remove('show', 'open');
+      if (p.dataset?.portaled === 'true') {
+        if (p._originTabEl && p._originTabEl.isConnected) {
+          p._originTabEl.appendChild(p);
+          p.style.position = '';
+          p.style.top = '';
+          p.style.left = '';
+          p.style.maxHeight = '';
+        } else {
+          p.remove();
+        }
+        delete p.dataset.portaled;
+      }
     });
   }
 

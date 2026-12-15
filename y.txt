@@ -4,7 +4,7 @@ so fix this.
 
 2. PowerPoint Document Issues and Improvements
     a. When a user opens a PowerPoint (PPT) document, the application does not properly display images, shapes, icons, or other embedded elements. The same issue occurs with HTML, TXT, MD, and other document formats. Fix this issue to ensure that all document elements and content are displayed correctly.
-    b. PowerPoint slides do not properly adapt to large-screen layouts. Some content at the bottom of the slides gets cut off or becomes invisible.
+    b. PowerPoint slides do not properly adapt to large-screen layouts. Some content at the bottom of the slides gets cut off or becomes invisible.Because the mobile slide is smaller or not accurate slide of big screen.
     c. The document rendering does not preserve the original formatting accurately. Text size, font styles, line spacing, colors, highlights, shapes, images, and overall layout are not displayed in their correct formFix this issue to ensure that all documents are displayed in their original format and layout without any distortion.ats. 
 
 3. Mobile Document Layout and Page Display:
@@ -12,8 +12,11 @@ When users open a Word document or other document formats on mobile devices, the
 
 4. Maintain Original Page Dimensions on Mobile:
 On mobile devices, documents should retain the same original page dimensions (width and height) as they appear on larger screens. Do not automatically shrink or resize the page dimensions to fit the mobile screen. Instead, maintain the original page size, layout, and formatting, allowing users to view the document properly by scrolling or zooming.
+
+5.if user try to increase the size of selected text then it fail , and if user try to type the size then the selected text deselect so fix this issuse and same for text font.
+
+6.in ppt the 
  
-5.When a user opens/import a Word document, some of the content on the left or right side gets cut off. Please fix this issue so that all the document's content is displayed properly without being cropped.
 
 
 **Important instruction for ai model **

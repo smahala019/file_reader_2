@@ -38,12 +38,13 @@
       pdfRedoStack.push(cur);
       const prev = pdfUndoStack[pdfUndoStack.length - 1];
       if (prev) {
+        const needsRebuild = (prev.zoom !== cur.zoom) || (prev.rotation !== cur.rotation);
         pdfCurrentPage = prev.page;
         pdfZoomPct = prev.zoom;
         pdfRotation = prev.rotation;
         pdfScale = (prev.zoom / 100) * PDF_BASE_SCALE;
         updatePdfControls();
-        buildPdfPlaceholders();
+        if (needsRebuild) buildPdfPlaceholders(pdfLoadSeq, true);
         scrollToPage(pdfCurrentPage);
         window.DocFlow?.Editor?.updateUndoRedoUI?.();
         showToast(`Undo PDF view (Page ${pdfCurrentPage})`, 'info');
@@ -57,14 +58,17 @@
 
   function redoPdf() {
     if (pdfRedoStack.length > 0) {
+      const prevZoom = pdfZoomPct;
+      const prevRot = pdfRotation;
       const next = pdfRedoStack.pop();
       pdfUndoStack.push(next);
+      const needsRebuild = (next.zoom !== prevZoom) || (next.rotation !== prevRot);
       pdfCurrentPage = next.page;
       pdfZoomPct = next.zoom;
       pdfRotation = next.rotation;
       pdfScale = (next.zoom / 100) * PDF_BASE_SCALE;
       updatePdfControls();
-      buildPdfPlaceholders();
+      if (needsRebuild) buildPdfPlaceholders(pdfLoadSeq, true);
       scrollToPage(pdfCurrentPage);
       window.DocFlow?.Editor?.updateUndoRedoUI?.();
       showToast(`Redo PDF view (Page ${pdfCurrentPage})`, 'info');
@@ -107,12 +111,18 @@
 
       const wrap = $('#pdfWrap') || $('#pdfViewer') || pdfWrap;
       const pages = $('#pdfPages') || pdfPages;
+      pdfRefW = 0;
+      pdfRefH = 0;
+      pdfRefRot = null;
       if (wrap) {
         wrap.classList.add('visible');
         wrap.classList.remove('pdf-grayscale-mode');
         wrap.scrollTop = 0;
       }
-      if (pages) pages.classList.remove('pdf-grayscale-mode');
+      if (pages) {
+        pages.classList.remove('pdf-grayscale-mode');
+        pages.dataset.tabId = tab.id || '';
+      }
       $('#pdfGrayscaleBtn')?.classList.remove('active');
 
       if (tab.pdfDoc) {
@@ -272,16 +282,26 @@
       if (wrap && !preserveScroll) wrap.scrollTop = 0;
 
       if (!pdfRefW || pdfRefRot !== pdfRotation) {
-        pdfRefW = 612;
-        pdfRefH = 792;
-        try {
-          const p1 = await pdfDoc.getPage(1);
-          if (expectedSeq !== pdfLoadSeq) return;
-          const vp = p1.getViewport({ scale: 1, rotation: ((p1.rotate || 0) + pdfRotation) % 360 });
-          pdfRefW = vp.width;
-          pdfRefH = vp.height;
-          pdfRefRot = pdfRotation;
-        } catch (e) { }
+        if (pdfRotation === 0 && pdfDoc._dfRefW > 0 && pdfDoc._dfRefH > 0) {
+          pdfRefW = pdfDoc._dfRefW;
+          pdfRefH = pdfDoc._dfRefH;
+          pdfRefRot = 0;
+        } else {
+          pdfRefW = 612;
+          pdfRefH = 792;
+          try {
+            const p1 = await pdfDoc.getPage(1);
+            if (expectedSeq !== pdfLoadSeq) return;
+            const vp = p1.getViewport({ scale: 1, rotation: ((p1.rotate || 0) + pdfRotation) % 360 });
+            pdfRefW = vp.width;
+            pdfRefH = vp.height;
+            pdfRefRot = pdfRotation;
+            if (pdfRotation === 0) {
+              pdfDoc._dfRefW = pdfRefW;
+              pdfDoc._dfRefH = pdfRefH;
+            }
+          } catch (e) { }
+        }
       }
 
       if (expectedSeq !== pdfLoadSeq) return;
@@ -356,14 +376,14 @@
         if (card && card.dataset.rendered !== 'true' && card.dataset.rendering !== 'true') {
           renderPdfPage(idx + 1, card, expectedSeq).finally(() => {
             if (expectedSeq === pdfLoadSeq) {
-              setTimeout(() => scheduleBackgroundPrerender(idx + 2), 90);
+              setTimeout(() => scheduleBackgroundPrerender(idx + 2), 20);
             }
           });
           return;
         }
       }
     };
-    setTimeout(() => scheduleBackgroundPrerender(1), 400);
+    setTimeout(() => scheduleBackgroundPrerender(1), 50);
   }
 
   // IntersectionObserver for lazy loading pages
@@ -1430,24 +1450,42 @@
       showToast('Open a PDF document first to print', 'warning');
       return;
     }
-    if (document.activeElement && typeof document.activeElement.blur === 'function') {
-      try { document.activeElement.blur(); } catch (_) { }
+    window.DocFlow?.cleanupPrintArtifacts?.();
+    if (window.DocFlow?.UI?.closeAllPopovers) {
+      try { window.DocFlow.UI.closeAllPopovers(); } catch (_) { }
     }
+    document.querySelectorAll('.modal-overlay.show').forEach(m => m.classList.remove('show'));
     const isMobileOrCoarse = window.innerWidth <= 768 ||
       window.matchMedia('(pointer: coarse)').matches ||
+      ('ontouchstart' in window) ||
+      (navigator.maxTouchPoints > 0) ||
       /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
 
-    // On mobile browsers (iOS Safari / Android Chrome) or when raw binary unavailable,
-    // call window.print() synchronously inside the user tap gesture so print dialog always opens.
+    // On mobile/touch browsers or when raw binary unavailable, invoke system print synchronously
+    // inside the user tap gesture so print dialog opens reliably across multiple files.
     if (isMobileOrCoarse || !activeTab.pdfData) {
       const pagesEl = $('#pdfPages') || pdfPages;
       if (pagesEl) {
         pagesEl.style.transform = '';
         pagesEl.style.transformOrigin = '';
+        if (pdfDoc) {
+          renderVisiblePdfPages(pdfLoadSeq);
+          pagesEl.querySelectorAll('.pdf-page-wrap').forEach(pageEl => {
+            if (pageEl.dataset.rendered !== 'true' && pageEl.dataset.rendering !== 'true') {
+              renderPdfPage(+pageEl.dataset.page, pageEl, pdfLoadSeq);
+            }
+          });
+        }
       }
-      renderVisiblePdfPages(pdfLoadSeq);
-      void document.body.offsetHeight;
-      window.print();
+      if (window.DocFlow?.invokeSystemPrint) {
+        window.DocFlow.invokeSystemPrint();
+      } else {
+        if (document.activeElement && document.activeElement !== document.body && typeof document.activeElement.blur === 'function') {
+          try { document.activeElement.blur(); } catch (_) { }
+        }
+        void document.body.offsetHeight;
+        window.print();
+      }
       return;
     }
 

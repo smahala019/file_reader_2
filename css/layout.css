@@ -381,6 +381,7 @@ body.slide-deck-mode.doc-zoomed .editor-wrap {
   height: 28px;
   border-radius: 6px;
   cursor: pointer;
+  touch-action: manipulation;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1167,6 +1168,7 @@ body[data-mode="empty"] .tab-list {
   opacity: 0.6;
   transition: all var(--transition-fast);
   padding: 0;
+  touch-action: manipulation;
 }
 
 .tab:hover .tab-more-btn,
@@ -1210,6 +1212,7 @@ body[data-mode="empty"] .tab-list {
   color: var(--text-primary);
   border-radius: 5px;
   cursor: pointer;
+  touch-action: manipulation;
   background: transparent;
   border: none;
   text-align: left;
@@ -2246,9 +2249,15 @@ html, body {
     text-overflow: ellipsis !important;
   }
   .tab-more-btn, .tab-close {
-    width: 14px;
-    height: 14px;
-    font-size: 9px;
+    width: 16px;
+    height: 16px;
+    min-width: 0;
+    min-height: 0;
+    padding: 0;
+    font-size: 10px;
+    background: none;
+    color: var(--text-muted);
+    touch-action: manipulation;
   }
   .format-pill-group {
     grid-template-columns: repeat(3, 1fr) !important;
@@ -2377,6 +2386,7 @@ html, body {
   }
   header.topbar #openBtn,
   header.topbar #newBtn,
+  .tab-menu-item,
   .ribbon-tab-btn,
   .ribbon-panel .fmt-btn,
   .save-dropdown-menu .dropdown-item,
@@ -3032,6 +3042,7 @@ body.reading-mode .read-mode-action-bar {
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
+  touch-action: manipulation;
   transition: all 0.15s ease;
 }
 
@@ -3236,10 +3247,12 @@ body.slide-deck-mode .editor-wrap {
     scroll-padding-bottom: 0 !important;
     scroll-padding-top: 0 !important;
     width: 100% !important;
+    overflow-x: auto !important;
+    overflow-y: auto !important;
     -webkit-overflow-scrolling: touch !important;
     overflow-anchor: none !important;
     scroll-behavior: auto !important;
-    touch-action: manipulation !important;
+    touch-action: pan-x pan-y !important;
   }
   #editorWrap.is-excel-mode,
   .editor-wrap.is-excel-mode,
@@ -3282,25 +3295,13 @@ body.slide-deck-mode .editor-wrap {
     min-width: 816px !important;
     max-width: none !important;
     margin: 0 auto !important;
-    touch-action: manipulation !important;
+    touch-action: pan-x pan-y !important;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
   }
-  /* Mobile Table Row & Column Border Lines (5px width - Issue 2) */
-  .editor-page td:not(.excel-grid-table td),
-  .editor-page th:not(.excel-grid-table th),
-  .doc-table td,
-  .doc-table th,
-  .pptx-slide-card table:not(.excel-grid-table) td,
-  .pptx-slide-card table:not(.excel-grid-table) th,
-  #editor table:not(.excel-grid-table) td,
-  #editor table:not(.excel-grid-table) th {
-    border-width: 2px !important;
-  }
-  .editor-page table:not(.excel-grid-table),
-  .doc-table:not(.excel-grid-table),
-  .pptx-slide-card table:not(.excel-grid-table),
-  #editor table:not(.excel-grid-table) {
-    border-collapse: collapse !important;
-    border-width: 2px !important;
+  .editor-page.landscape-page:not(.excel-view-mode):not(.is-pptx-deck) {
+    width: 1056px !important;
+    min-width: 1056px !important;
   }
   .editor-page.is-pptx-deck {
     width: 850px !important;

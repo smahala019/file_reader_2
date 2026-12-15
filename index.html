@@ -24,6 +24,10 @@
   <link
     href="https://fonts.googleapis.com/css2?family=Bitter:ital,wght@0,400;0,600;1,400&family=Comfortaa:wght@400;700&family=Crimson+Text:ital,wght@0,400;0,600;1,400&family=Inconsolata:wght@400;600;700&family=Kalam:wght@400;700&family=Karla:wght@400;600&family=Libre+Baskerville:ital,wght@0,400;0,700;1,400&family=Lobster&family=Noto+Serif:ital,wght@0,400;0,700;1,400&family=Permanent+Marker&family=Rock+Salt&family=Satisfy&family=Shadows+Into+Light&family=Source+Code+Pro:ital,wght@0,400;0,600;1,400&family=Work+Sans:wght@400;600&display=swap"
     rel="stylesheet">
+  <!-- Metric-compatible WebFonts for MS Office Fonts (Calibri->Carlito, Cambria->Caladea, Arial->Arimo, Times New Roman->Tinos) -->
+  <link
+    href="https://fonts.googleapis.com/css2?family=Arimo:ital,wght@0,400;0,700;1,400;1,700&family=Caladea:ital,wght@0,400;0,700;1,400;1,700&family=Carlito:ital,wght@0,400;0,700;1,400;1,700&family=Tinos:ital,wght@0,400;0,700;1,400;1,700&display=swap"
+    rel="stylesheet">
 
   <!-- JSZip for PowerPoint (.pptx) & Word (.docx) decompression -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
@@ -66,13 +70,17 @@
     inset: 0;
     z-index: 5;
     height: 100%;
-    font-family: "Segoe UI", Calibri, Arial, sans-serif;
+    font-family: "Segoe UI", Calibri, Carlito, Arial, Arimo, sans-serif;
     color: var(--text);
     background: var(--workspace-bg);
     overflow: hidden;
   }
 
-  #wordpageApp * { box-sizing: border-box; }
+  #wordpageApp, #wordpageApp * {
+    box-sizing: border-box;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
 
   body.docx-mode #wordpageApp {
     display: flex;
@@ -83,18 +91,26 @@
   }
 
   /* ---------- Workspace ---------- */
+  #wordpageApp {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
   #wordpageApp .workspace {
     flex: 1 1 auto;
     overflow-y: auto;
-    overflow-x: hidden;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-x pan-y;
     background: var(--workspace-bg);
     position: relative;
   }
   #wordpageApp .workspace-inner {
-    padding: 20px 0 40px;
+    min-width: 100%;
+    width: max-content;
+    padding: 20px 12px 40px;
     display: flex;
     flex-direction: column;
-    align-items: center;
+    align-items: flex-start;
     gap: var(--gap);
   }
 
@@ -103,6 +119,7 @@
     position: relative;
     width: var(--page-w);
     height: var(--page-h);
+    margin: 0 auto;
     background: var(--docx-page-bg, #fff);
     border: 1px solid #cbd5e1;
     box-shadow: 0 2px 8px rgba(15, 23, 42, 0.14), 0 8px 24px rgba(15, 23, 42, 0.08);
@@ -169,8 +186,29 @@
     bottom: var(--footer-h);
     left: var(--page-padding);
     right: var(--page-padding);
-    overflow: hidden;
+    overflow-x: visible;
+    overflow-y: hidden;
     z-index: 1;
+  }
+  #wordpageApp .doc-flow {
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+  #wordpageApp .doc-flow table.doc-table,
+  #wordpageApp .doc-flow img,
+  #wordpageApp .doc-flow pre,
+  #wordpageApp .doc-flow hr {
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+  #wordpageApp .doc-flow table.doc-table td,
+  #wordpageApp .doc-flow table.doc-table th {
+    word-break: break-word;
+    overflow-wrap: anywhere;
+    box-sizing: border-box;
   }
   /* When Header is off, start text right near the top of the page consistently on both desktop and mobile */
   #wordpageApp:not(.docx-full-size):not(.hf-header-visible):not(.has-custom-margins) .page-body {
@@ -186,7 +224,7 @@
     position: relative;
     min-height: 100%;
     outline: none;
-    font-family: Calibri, Arial, sans-serif;
+    font-family: Calibri, Carlito, Arial, Arimo, sans-serif;
     font-size: 11pt;
     line-height: 1.15;
     color: #000;
@@ -316,7 +354,7 @@
       width: max-content;
       padding: 12px 10px 28px;
       gap: var(--gap);
-      align-items: center;
+      align-items: flex-start;
     }
   }
 
@@ -357,6 +395,8 @@
     body.docx-mode .find-bar,
     body.docx-mode .outline-panel,
     body.docx-mode .read-mode-action-bar,
+    body.docx-mode .modal-overlay,
+    body.docx-mode .toast-container,
     body.docx-mode #editorWrap,
     body.docx-mode #pdfWrap,
     body.docx-mode #emptyState,
@@ -6315,10 +6355,23 @@
     bindStatusButtons();
     bindKeyboard();
     updateStatus();
-    docFlowEl.style.fontFamily = CONFIG.defaultFont;
+    docFlowEl.style.fontFamily = resolveDocxFontStack(CONFIG.defaultFont);
     docFlowEl.style.fontSize = CONFIG.defaultFontSize+'pt';
     docFlowEl.style.lineHeight = CONFIG.defaultLineHeight;
-    setTimeout(()=>{ if (!hasExternalDocLoad && isDocxMode() && docFlowEl) docFlowEl.focus(); }, 100);
+    setTimeout(()=>{ if (!hasExternalDocLoad && isDocxMode() && docFlowEl && !window.DocFlow?.Editor?.isMobileView?.()) docFlowEl.focus(); }, 100);
+  }
+
+  function resolveDocxFontStack(fontName){
+    const f = String(fontName || '').trim();
+    const low = f.toLowerCase();
+    if (!f || low === 'calibri') return "'Calibri', 'Carlito', 'Arimo', Arial, sans-serif";
+    if (low === 'calibri light') return "'Calibri Light', 'Calibri', 'Carlito', 'Arimo', Arial, sans-serif";
+    if (low === 'cambria') return "'Cambria', 'Caladea', Georgia, serif";
+    if (low === 'arial') return "'Arial', 'Arimo', sans-serif";
+    if (low === 'times new roman' || low === 'times') return "'Times New Roman', 'Tinos', Georgia, serif";
+    if (low === 'segoe ui') return "'Segoe UI', 'Calibri', 'Carlito', 'Inter', sans-serif";
+    if (f.includes(',')) return f;
+    return `'${f}', 'Carlito', sans-serif`;
   }
 
   /* ================================================================
@@ -6373,7 +6426,7 @@
     flow.className = 'doc-flow';
     flow.contentEditable = 'true';
     flow.spellcheck = false;
-    flow.style.fontFamily = CONFIG.defaultFont;
+    flow.style.fontFamily = resolveDocxFontStack(CONFIG.defaultFont);
     flow.style.fontSize = CONFIG.defaultFontSize + 'pt';
     flow.style.lineHeight = CONFIG.defaultLineHeight;
     body.appendChild(flow);
@@ -6842,6 +6895,7 @@
     return false;
   }
 
+  let suppressNextPaginateAutoScroll = false;
   function paginate(force = false){
     if (!isDocxMode() || !pageEls.length) return;
     const bodyHPx = getBodyHeightPx(pageEls[0]);
@@ -7119,10 +7173,12 @@
 
       if (ws) ws.scrollTop = prevScrollTop;
       const newPageReached = activePageIndex > prevCaretPageIdx || (pageEls.length > prevPageCount && activePageIndex === pageEls.length - 1);
-      if (restored){
-        scrollCaretIntoView(newPageReached);
-      } else if (!savedSel){
-        restoreScrollAnchor();
+      if (!suppressNextPaginateAutoScroll){
+        if (restored){
+          scrollCaretIntoView(newPageReached);
+        } else if (!savedSel){
+          restoreScrollAnchor();
+        }
       }
       updateStatus();
 
@@ -8166,9 +8222,11 @@
     if (window.ResizeObserver){
       const ro = new ResizeObserver(()=>{
         const w = ws.clientWidth || 0;
-        if (isDocxMode() && Math.abs(w - lastObservedWsWidth) > 2){
+        if (isDocxMode() && CONFIG.fullSize && !window._dfPinchZooming && Math.abs(w - lastObservedWsWidth) > 2){
           lastObservedWsWidth = w;
           schedulePaginate(true);
+        } else {
+          lastObservedWsWidth = w;
         }
       });
       ro.observe(ws);
@@ -9003,23 +9061,94 @@
     _docxEditSeqKind = '';
     _docxInDeleteSeq = false;
     clearTimeout(_docxDeleteSeqTimer);
+
+    const wp = document.getElementById('wordpageApp');
+    const ws = document.getElementById('workspace');
+    const inner = document.getElementById('workspaceInner');
+    const keptScrollTop = ws ? ws.scrollTop : 0;
+    const keptScrollLeft = ws ? ws.scrollLeft : 0;
+    const lockedHeight = inner ? inner.offsetHeight : 0;
+
+    if (wp) wp.classList.add('df-restoring-snapshot');
+    if (inner && lockedHeight > 0) inner.style.minHeight = lockedHeight + 'px';
+
+    // Preserve decoded <img> bitmaps across restore so images never blink white
+    const liveImgsBySrc = new Map();
     pageEls.forEach(pg=>{
       const flow = pg.querySelector('.doc-flow');
-      if (flow) flow.innerHTML = '';
+      if (!flow) return;
+      flow.querySelectorAll('img').forEach(img=>{
+        const src = img.getAttribute('src') || '';
+        if (!src) return;
+        if (!liveImgsBySrc.has(src)) liveImgsBySrc.set(src, []);
+        liveImgsBySrc.get(src).push(img);
+      });
     });
+
+    const stage = document.createElement('div');
+    stage.innerHTML = (html && html.trim()) ? html : '<p><br></p>';
+    if (liveImgsBySrc.size > 0){
+      stage.querySelectorAll('img').forEach(newImg=>{
+        const src = newImg.getAttribute('src') || '';
+        const pool = src ? liveImgsBySrc.get(src) : null;
+        if (!pool || !pool.length) return;
+        const liveImg = pool.shift();
+        if (!liveImg) return;
+        Array.from(liveImg.attributes).forEach(attr=>{
+          if (!newImg.hasAttribute(attr.name)) liveImg.removeAttribute(attr.name);
+        });
+        Array.from(newImg.attributes).forEach(attr=>{
+          if (liveImg.getAttribute(attr.name) !== attr.value) liveImg.setAttribute(attr.name, attr.value);
+        });
+        newImg.replaceWith(liveImg);
+      });
+    }
+
+    const stageFrag = document.createDocumentFragment();
+    while (stage.firstChild) stageFrag.appendChild(stage.firstChild);
+
+    for (let i = 1; i < pageEls.length; i++){
+      const f = pageEls[i]?.querySelector('.doc-flow');
+      if (f) f.textContent = '';
+    }
     docFlowEl = pageEls[0]?.querySelector('.doc-flow') || null;
     if (docFlowEl){
-      docFlowEl.innerHTML = (html && html.trim()) ? html : '<p><br></p>';
+      docFlowEl.replaceChildren(stageFrag);
     }
+
     savedSel = caret ? Object.assign({}, caret) : null;
-    paginate(true);
+    suppressNextPaginateAutoScroll = true;
+    try {
+      paginate(true);
+    } finally {
+      suppressNextPaginateAutoScroll = false;
+    }
+    if (inner) inner.style.minHeight = '';
+    if (ws){
+      ws.scrollTop = keptScrollTop;
+      ws.scrollLeft = keptScrollLeft;
+    }
+
     window.DocFlow?.ImageManager?.refreshElementListeners?.();
     updateEmptyState(pageEls[0]?.querySelector('.doc-flow'));
     updateWordCount();
-    updateStatus();
+    updatePageIndicator();
+    updateCaretInfo();
+
     const activeFlowNow = pageEls[activePageIndex]?.querySelector('.doc-flow') || docFlowEl;
     if (activeFlowNow && !window.DocFlow?.Editor?.isMobileView?.() && document.activeElement !== activeFlowNow) {
       try { activeFlowNow.focus({ preventScroll: true }); } catch(_) {}
+    }
+    if (ws){
+      ws.scrollTop = keptScrollTop;
+      ws.scrollLeft = keptScrollLeft;
+    }
+    if (wp){
+      if (typeof requestAnimationFrame === 'function'){
+        requestAnimationFrame(()=> wp.classList.remove('df-restoring-snapshot'));
+      } else {
+        wp.classList.remove('df-restoring-snapshot');
+      }
     }
   }
 
@@ -9183,7 +9312,7 @@
 
     docBodyEl = p0.querySelector('.page-body');
     docFlowEl = p0.querySelector('.doc-flow');
-    docFlowEl.style.fontFamily = CONFIG.defaultFont;
+    docFlowEl.style.fontFamily = resolveDocxFontStack(CONFIG.defaultFont);
     docFlowEl.style.fontSize = CONFIG.defaultFontSize + 'pt';
     docFlowEl.style.lineHeight = CONFIG.defaultLineHeight;
 
@@ -9226,8 +9355,22 @@
       if (!_docUserEditedSinceLoad) {
         window.DocFlow?.Editor?.resetHistoryForTab?.(getContentHtml());
       }
-      if (docFlowEl){
+      if (docFlowEl && !window.DocFlow?.Editor?.isMobileView?.()){
         try { docFlowEl.focus({ preventScroll: true }); } catch(_){ try { docFlowEl.focus(); } catch(__){} }
+      }
+      if (document.fonts && document.fonts.ready && typeof document.fonts.ready.then === 'function'){
+        const settleToken = hasExternalDocLoad;
+        document.fonts.ready.then(()=>{
+          if (!isDocxMode() || !hasExternalDocLoad || window._dfPinchZooming) return;
+          if (needsPagination()){
+            paginate(true);
+            updateEmptyState(pageEls[0]?.querySelector('.doc-flow'));
+            updateStatus();
+            if (!_docUserEditedSinceLoad && settleToken){
+              window.DocFlow?.Editor?.resetHistoryForTab?.(getContentHtml());
+            }
+          }
+        }).catch(()=>{});
       }
     });
   }
@@ -9521,14 +9664,17 @@
         inner.style.width = '';
       } else {
         const wsW = ws ? ws.clientWidth : window.innerWidth;
-        const baseW = inner.scrollWidth || inner.offsetWidth || wsW;
-        const baseH = inner.scrollHeight || inner.offsetHeight || 0;
+        const naturalPageW = (pageEls[0] && pageEls[0].offsetWidth) ? (pageEls[0].offsetWidth + 24) : 0;
+        const baseW = Math.max(wsW, naturalPageW || inner.offsetWidth || wsW);
+        const baseH = inner.offsetHeight || inner.scrollHeight || 0;
         const overflowsX = (baseW * scale) > (wsW - 4);
-        inner.style.transformOrigin = overflowsX ? 'top left' : 'top center';
+        const anchorLeft = overflowsX || scale < 1;
+        inner.style.transformOrigin = anchorLeft ? 'top left' : 'top center';
         inner.style.transform = `scale(${scale})`;
         inner.style.marginBottom = baseH > 0 ? `${Math.round(baseH * (scale - 1))}px` : '';
-        if (overflowsX) {
-          inner.style.marginRight = `${Math.max(wsW - baseW, Math.round(baseW * (scale - 1)))}px`;
+        if (anchorLeft) {
+          const rightAdj = scale < 1 ? Math.round(baseW * (scale - 1)) : Math.max(wsW - baseW, Math.round(baseW * (scale - 1)));
+          inner.style.marginRight = `${rightAdj}px`;
         } else {
           inner.style.marginRight = '';
         }
@@ -9541,7 +9687,9 @@
         ws.scrollLeft = Math.max(0, ws.scrollLeft + (targetScreenX - focusViewX));
         ws.scrollTop = Math.max(0, ws.scrollTop + (targetScreenY - focusViewY));
       }
-      window.DocFlow?.ImageManager?.refreshElementListeners?.();
+      if (!opts || !opts.quiet) {
+        window.DocFlow?.ImageManager?.refreshElementListeners?.();
+      }
     },
     getZoom: ()=>{
       const inner = document.getElementById('workspaceInner');

@@ -36,6 +36,7 @@
   width: 100%;
   text-align: left;
   font-family: inherit;
+  touch-action: manipulation;
   transition: all var(--transition-fast);
 }
 
@@ -270,6 +271,7 @@
   font-weight: 600;
   cursor: pointer;
   font-family: inherit;
+  touch-action: manipulation;
   transition: all var(--transition-fast);
 }
 
@@ -1584,6 +1586,14 @@
 @media (max-width: 380px) {
   #shapeModal #shapesGrid {
     grid-template-columns: repeat(3, 1fr);
+  }
+}
+
+@media print {
+  .modal-overlay,
+  .toast-container {
+    display: none !important;
+    visibility: hidden !important;
   }
 }
 
